@@ -1,0 +1,16 @@
+{
+  "name": "techhanu-remotion-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Remotion 9:16 vertical Reel renderer for @techhanu.io",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "render": "remotion render src/index.ts TechReel ../output/reel.mp4"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.250",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.250"
+  }
+}
