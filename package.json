@@ -1,0 +1,22 @@
+{
+  "name": "techhanu-instagram-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-server automated Instagram Reels & Posts publishing pipeline for @techhanu.io",
+  "type": "module",
+  "scripts": {
+    "test:ig": "node scripts/test_ig_connection.js",
+    "generate": "python scripts/generate_content.py",
+    "voiceover": "python scripts/generate_voiceover.py",
+    "render": "node scripts/render_reel.js",
+    "upload": "node scripts/upload_to_instagram.js",
+    "upload:dry-run": "node scripts/upload_to_instagram.js --dry-run",
+    "pipeline:dry-run": "npm run generate && npm run voiceover && npm run render && npm run upload:dry-run"
+  },
+  "dependencies": {
+    "playwright": "^1.50.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
