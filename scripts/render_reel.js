@@ -1,71 +1,40 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import {fileURLToPath} from 'node:url';
+import {spawnSync, execFileSync} from 'node:child_process';
+import {prepareReelMedia} from './lib/prepare_reel_media.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(__dirname, '..');
-const CONTENT_PATH = path.join(ROOT_DIR, 'output', 'content.json');
-
-function parseArgs(argv) {
-  const opts = {
-    engine: (process.env.RENDER_ENGINE || 'playwright').toLowerCase(),
-    dryRun: false,
-  };
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--engine' && argv[i + 1]) {
-      opts.engine = argv[i + 1].toLowerCase();
-      i += 1;
-    } else if (argv[i] === '--dry-run') {
-      opts.dryRun = true;
-    }
-  }
-  return opts;
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const args = process.argv.slice(2);
+const index = args.indexOf('--engine');
+const engine = (index >= 0 ? args[index+1] : process.env.RENDER_ENGINE || 'playwright').toLowerCase();
+const dry = args.includes('--dry-run');
+function run(cmd, argv, cwd=ROOT) {
+  const p = spawnSync(cmd, argv, {cwd,stdio:'inherit',shell:process.platform==='win32' && /\.cmd$/.test(cmd)});
+  if (p.error || p.status !== 0) throw new Error(cmd + ' failed: ' + (p.error?.message || p.status));
 }
-
-function runOrThrow(cmd, args, cwd = ROOT_DIR) {
-  const res = spawnSync(cmd, args, { cwd, stdio: 'inherit' });
-  if (res.status !== 0) {
-    throw new Error(`${cmd} ${args.join(' ')} exited with code ${res.status ?? 'unknown'}`);
-  }
-}
-
 function main() {
-  const { engine, dryRun } = parseArgs(process.argv.slice(2));
-  if (!fs.existsSync(CONTENT_PATH)) {
-    throw new Error(`Missing ${CONTENT_PATH}. Run 'npm run generate' first.`);
-  }
-
-  console.log(`[render] Selected 9:16 engine: ${engine}`);
-  if (dryRun) {
-    console.log(`[dry-run] Verified content.json exists; skipping video rendering for engine '${engine}'.`);
-    return;
-  }
-
-  if (engine === 'playwright') {
-    runOrThrow('node', ['renderers/playwright/render_reel.mjs']);
-    return;
-  }
-
-  if (engine === 'remotion') {
-    const content = JSON.parse(fs.readFileSync(CONTENT_PATH, 'utf8'));
-    const propsFile = path.join(ROOT_DIR, 'output', 'remotion-props.json');
-    fs.writeFileSync(propsFile, JSON.stringify(content, null, 2), 'utf8');
-    runOrThrow('npx', ['remotion', 'render', 'src/index.ts', 'TechReel', '../output/reel.mp4', `--props=${propsFile}`], path.join(ROOT_DIR, 'remotion'));
-    return;
-  }
-
-  if (engine === 'blender') {
-    runOrThrow('blender', ['--background', '--python', 'renderers/blender/render_scene.py']);
-    return;
-  }
-
-  throw new Error(`Unknown RENDER_ENGINE '${engine}'. Use 'playwright', 'remotion', or 'blender'.`);
+  const contentPath = path.join(ROOT,'output','content.json');
+  if (!fs.existsSync(contentPath)) throw new Error('Run content generation first.');
+  if (!['playwright','remotion','blender'].includes(engine)) throw new Error('Unknown render engine: '+engine);
+  if (dry) {console.log('[dry-run] Content exists; engine: '+engine);return;}
+  if (engine === 'playwright') return run(process.execPath,['renderers/playwright/render_reel.mjs']);
+  if (engine === 'blender') return run('blender',['--background','--python-exit-code','1','--python','renderers/blender/render_scene.py']);
+  const content = JSON.parse(fs.readFileSync(contentPath,'utf8'));
+  const media = prepareReelMedia(ROOT);
+  const seconds = media.voice ? Number(execFileSync('ffprobe',['-v','error','-show_entries','format=duration',
+    '-of','default=noprint_wrappers=1:nokey=1',media.voice],{encoding:'utf8'}).trim()) : 20;
+  if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('Invalid audio duration');
+  const wordPath = path.join(ROOT,'output','words.json');
+  const props = {...content,audioDuration:seconds,
+    words:fs.existsSync(wordPath)?JSON.parse(fs.readFileSync(wordPath,'utf8')):undefined,
+    audioSrc:media.voice?'voiceover.mp3':undefined,bedSrc:media.bedName || undefined,
+    sfxSrc:'tick.wav',founderSrc:media.founderName || undefined};
+  const propsFile = path.join(ROOT,'output','remotion-props.json');
+  fs.writeFileSync(propsFile,JSON.stringify(props,null,2));
+  const dir = path.join(ROOT,'remotion');
+  const npm = process.platform==='win32'?'npm.cmd':'npm';
+  if (!fs.existsSync(path.join(dir,'node_modules','@remotion','cli'))) run(npm,['install','--no-audit','--no-fund'],dir);
+  run(npm,['run','render','--','--props='+propsFile],dir);
 }
-
-try {
-  main();
-} catch (err) {
-  console.error(`[error] ${err.message}`);
-  process.exit(1);
-}
+try {main();} catch (err) {console.error('[error]',err.message);process.exitCode=1;}

@@ -1,334 +1,164 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+import {fileURLToPath} from 'node:url';
+import {spawnSync, execFileSync} from 'node:child_process';
+import {chromium} from 'playwright';
+import {makeTimeline, getWords, wordGroups} from '../../scripts/lib/reel_timing.js';
+import {prepareReelMedia} from '../../scripts/lib/prepare_reel_media.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(__dirname, '../..');
-const OUTPUT_DIR = path.join(ROOT_DIR, 'output');
-const CONTENT_PATH = path.join(OUTPUT_DIR, 'content.json');
-const AUDIO_PATH = path.join(OUTPUT_DIR, 'voiceover.mp3');
-const REEL_PATH = path.join(OUTPUT_DIR, 'reel.mp4');
-const POST_PATH = path.join(OUTPUT_DIR, 'post.png');
-
-function escapeHtml(value = '') {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const OUT = path.join(ROOT, 'output');
+const FRAMES = path.join(OUT, 'frames');
+const FPS = 30;
+const scale = Number(process.env.REEL_PREVIEW_SCALE || 1);
+if (!(scale > 0 && scale <= 1)) throw new Error('Invalid preview scale');
+const videoSize = Math.round(1080*scale/2)*2 + 'x' + Math.round(1920*scale/2)*2;
+function run(args, cwd = ROOT) {
+  const p = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], {cwd, stdio: 'inherit'});
+  if (p.error || p.status !== 0) throw new Error('FFmpeg failed: ' + (p.error?.message || p.status));
 }
-
-function probeAudioDuration(audioPath) {
-  if (!fs.existsSync(audioPath)) return null;
-  try {
-    const out = execFileSync(
-      'ffprobe',
-      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', audioPath],
-      { encoding: 'utf8' }
-    ).trim();
-    const parsed = Number.parseFloat(out);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-  } catch {
-    return null;
-  }
+function duration(file) {
+  if (!file) return 20;
+  const s = Number(execFileSync('ffprobe', ['-v','error','-show_entries','format=duration',
+    '-of','default=noprint_wrappers=1:nokey=1', file], {encoding:'utf8'}).trim());
+  if (!Number.isFinite(s) || s <= 0) throw new Error('Invalid voiceover duration');
+  return s;
 }
-
-function buildSceneHtml({ content, scene, index, total, width, height }) {
-  const accentColors = ['#38bdf8', '#a855f7', '#22c55e', '#f97316'];
-  const accent = accentColors[index % accentColors.length];
-  const codeBlock = scene.code
-    ? `<div class="terminal">
-         <div class="terminal-bar">
-           <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
-           <span class="term-title">techhanu-terminal — zsh</span>
-         </div>
-         <pre><code>$ ${escapeHtml(scene.code)}</code></pre>
-       </div>`
-    : '';
-
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    width: ${width}px;
-    height: ${height}px;
-    overflow: hidden;
-    font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
-    background: radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.22), transparent 45%),
-                radial-gradient(circle at 80% 85%, rgba(168, 85, 247, 0.22), transparent 45%),
-                #090d16;
-    color: #f8fafc;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    padding: 88px 64px 120px;
-  }
-  .grid-bg {
-    position: fixed;
-    inset: 0;
-    background-image:
-      linear-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
-    background-size: 48px 48px;
-    pointer-events: none;
-  }
-  .header {
-    position: relative;
-    z-index: 2;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 18px;
-    background: rgba(15, 23, 42, 0.85);
-    border: 1px solid rgba(148, 163, 184, 0.25);
-    padding: 16px 28px;
-    border-radius: 999px;
-    font-size: 30px;
-    font-weight: 700;
-    letter-spacing: 0.3px;
-  }
-  .brand-dot {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: ${accent};
-    box-shadow: 0 0 20px ${accent};
-  }
-  .step-pill {
-    font-size: 26px;
-    font-weight: 700;
-    color: ${accent};
-    background: rgba(15, 23, 42, 0.85);
-    border: 1px solid ${accent};
-    padding: 14px 26px;
-    border-radius: 999px;
-    letter-spacing: 1.5px;
-  }
-  .card {
-    position: relative;
-    z-index: 2;
-    background: rgba(15, 23, 42, 0.86);
-    border: 2px solid rgba(148, 163, 184, 0.22);
-    border-radius: 36px;
-    padding: 64px 56px;
-    box-shadow: 0 32px 80px rgba(0, 0, 0, 0.55);
-    display: flex;
-    flex-direction: column;
-    gap: 32px;
-  }
-  .topic-tag {
-    font-size: 28px;
-    font-weight: 600;
-    color: ${accent};
-    text-transform: uppercase;
-    letter-spacing: 2px;
-  }
-  h1 {
-    font-size: 74px;
-    line-height: 1.08;
-    font-weight: 800;
-    letter-spacing: -1.5px;
-    color: #ffffff;
-  }
-  .subtext {
-    font-size: 38px;
-    line-height: 1.4;
-    color: #cbd5e1;
-    font-weight: 500;
-  }
-  .terminal {
-    margin-top: 16px;
-    background: #020617;
-    border: 1px solid rgba(148, 163, 184, 0.25);
-    border-radius: 24px;
-    overflow: hidden;
-  }
-  .terminal-bar {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 18px 24px;
-    background: rgba(30, 41, 59, 0.7);
-    border-bottom: 1px solid rgba(148, 163, 184, 0.15);
-  }
-  .dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
-  .red { background: #ef4444; }
-  .yellow { background: #eab308; }
-  .green { background: #22c55e; }
-  .term-title { margin-left: 10px; font-size: 22px; color: #94a3b8; font-family: monospace; }
-  pre {
-    padding: 32px 28px;
-    font-family: 'JetBrains Mono', 'Fira Code', monospace;
-    font-size: 32px;
-    color: #38bdf8;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-  .footer {
-    position: relative;
-    z-index: 2;
-    display: flex;
-    flex-direction: column;
-    gap: 24px;
-  }
-  .hook-bar {
-    background: rgba(15, 23, 42, 0.9);
-    border-left: 8px solid ${accent};
-    padding: 26px 32px;
-    border-radius: 18px;
-    font-size: 32px;
-    font-weight: 600;
-    color: #f1f5f9;
-  }
-  .progress {
-    display: flex;
-    gap: 14px;
-  }
-  .progress-seg {
-    flex: 1;
-    height: 10px;
-    border-radius: 999px;
-    background: rgba(148, 163, 184, 0.25);
-  }
-  .progress-seg.active {
-    background: ${accent};
-    box-shadow: 0 0 16px ${accent};
-  }
-</style>
-</head>
-<body>
-  <div class="grid-bg"></div>
-  <div class="header">
-    <div class="brand"><span class="brand-dot"></span>@techhanu.io</div>
-    <div class="step-pill">${escapeHtml(scene.label || `STEP ${index + 1}`)}</div>
-  </div>
-  <div class="card">
-    <div class="topic-tag">${escapeHtml(content.repo_name || content.topic || 'TECH DROP')}</div>
-    <h1>${escapeHtml(scene.headline || content.topic)}</h1>
-    <p class="subtext">${escapeHtml(scene.subtext || content.hook)}</p>
-    ${codeBlock}
-  </div>
-  <div class="footer">
-    <div class="hook-bar">${escapeHtml(content.hook || 'Daily GitHub & AI Drops')}</div>
-    <div class="progress">
-      ${Array.from({ length: total })
-        .map((_, idx) => `<div class="progress-seg ${idx <= index ? 'active' : ''}"></div>`)
-        .join('')}
-    </div>
-  </div>
-</body>
-</html>`;
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({
+  '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+}[c]));
+function html(content, scene, index, count, cover = false) {
+  const visual = ['whatsapp','pos','checklist','text'].includes(scene.visual_type) ? scene.visual_type : 'checklist';
+  const steps = Array.isArray(scene.steps) ? scene.steps.slice(0, 3) : [];
+  const cards = steps.map((s,i) => '<div class="row"><span>' +
+    (visual === 'whatsapp' ? '●' : String(i+1).padStart(2,'0')) + '</span><b>' + esc(s) + '</b></div>').join('');
+  const panel = cards ? '<div class="panel"><div class="panelhead">' +
+    ({whatsapp:'WhatsApp workflow',pos:'POS workflow',checklist:'Quick checklist',text:'Workflow preview'}[visual]) +
+    '</div>' + cards + '</div>' : '';
+  return '<!doctype html><html><head><meta charset="utf-8"><style>' +
+    '*{box-sizing:border-box}body{margin:0;background:#081722;color:#f4f8fa;font-family:Arial,sans-serif}' +
+    'main{width:1080px;height:' + (cover ? 1350 : 1920) + 'px;position:relative;overflow:hidden;' +
+    'background:radial-gradient(ellipse at 90% 15%,#18564f,#081722 65%);padding:76px}' +
+    'main:before{content:"";position:absolute;inset:0;opacity:.12;background-image:linear-gradient(#6c9b9b 1px,transparent 1px),linear-gradient(90deg,#6c9b9b 1px,transparent 1px);background-size:78px 78px}' +
+    'header,footer,.body{position:absolute;left:76px;right:76px}header{top:78px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #39615e;padding-bottom:28px}' +
+    '.brand{font-size:42px;font-weight:900;letter-spacing:-2px}.brand b,.tag,.panelhead{color:#64efb5}.tag{font-size:23px;letter-spacing:3px;font-weight:700}' +
+    '.body{top:' + (cover ? 205 : 280) + 'px}.kicker{font-size:25px;color:#64efb5;letter-spacing:4px;font-weight:700}' +
+    'h1{font-size:' + (index === 0 ? 86 : 72) + 'px;line-height:1.04;letter-spacing:-4px;margin:28px 0;overflow-wrap:anywhere}' +
+    'p{font-size:37px;color:#bfd4d9;line-height:1.25;margin:0 0 36px}' +
+    '.panel{border:1px solid #42666a;background:#102c38;border-radius:30px;padding:28px 34px;box-shadow:0 24px 55px #0005}' +
+    '.panelhead{font-size:24px;font-weight:700;letter-spacing:2px;border-bottom:1px solid #385764;padding-bottom:18px}' +
+    '.row{display:flex;gap:22px;align-items:center;padding:20px 0;border-bottom:1px solid #31505a;font-size:30px}.row:last-child{border:0}.row span{font-size:21px;color:#64efb5}' +
+    'footer{bottom:' + (cover ? 65 : 120) + 'px;color:#9ab8c0;font-size:24px;letter-spacing:2px}.progress{display:flex;gap:12px;margin-top:20px}.progress i{height:5px;flex:1;background:#35505a;border-radius:5px}.progress .on{background:#64efb5}' +
+    '</style></head><body><main><header><div class="brand">Tech<b>Hanu</b></div><div class="tag">@techhanu.io</div></header>' +
+    '<section class="body"><div class="kicker">' + esc(scene.label || 'FIELD NOTES') + '</div><h1>' +
+    esc(scene.headline || content.topic) + '</h1><p>' + esc(scene.subtext || '') + '</p>' + panel + '</section>' +
+    '<footer>LOCAL BUSINESS / TECHHANU<div class="progress">' +
+    Array.from({length:count},(_,i) => '<i class="' + (i <= index ? 'on' : '') + '"></i>').join('') +
+    '</div></footer></main></body></html>';
 }
-
-async function main() {
-  if (!fs.existsSync(CONTENT_PATH)) {
-    throw new Error(`Missing ${CONTENT_PATH}. Run scripts/generate_content.py first.`);
-  }
-
-  const content = JSON.parse(fs.readFileSync(CONTENT_PATH, 'utf8'));
-  const scenes = Array.isArray(content.scenes) && content.scenes.length > 0
-    ? content.scenes
-    : [{ label: 'TECH DROP', headline: content.topic, subtext: content.hook, duration_sec: 8 }];
-
-  const framesDir = path.join(OUTPUT_DIR, 'frames');
-  fs.mkdirSync(framesDir, { recursive: true });
-
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage({ viewport: { width: 1080, height: 1920 }, deviceScaleFactor: 1 });
-    for (let i = 0; i < scenes.length; i += 1) {
-      const html = buildSceneHtml({
-        content,
-        scene: scenes[i],
-        index: i,
-        total: scenes.length,
-        width: 1080,
-        height: 1920,
-      });
-      await page.setContent(html, { waitUntil: 'load' });
-      await page.screenshot({ path: path.join(framesDir, `scene_${i}.png`) });
-    }
-
-    // Also render a 1080x1350 static Instagram Post cover image (output/post.png)
-    await page.setViewportSize({ width: 1080, height: 1350 });
-    const postHtml = buildSceneHtml({
-      content,
-      scene: {
-        label: 'DAILY DROP',
-        headline: content.topic,
-        subtext: content.hook,
-        code: scenes[0]?.code || `gh repo view ${content.repo_name || ''}`,
-      },
-      index: 0,
-      total: 1,
-      width: 1080,
-      height: 1350,
-    });
-    await page.setContent(postHtml, { waitUntil: 'load' });
-    await page.screenshot({ path: POST_PATH });
-  } finally {
-    await browser.close();
-  }
-
-  // Scale scene durations to match voiceover audio duration when present
-  const audioDuration = probeAudioDuration(AUDIO_PATH);
-  const rawTotal = scenes.reduce((sum, s) => sum + (Number(s.duration_sec) || 5), 0);
-  const targetTotal = audioDuration ? Math.max(audioDuration + 0.8, 8) : rawTotal;
-  const scale = targetTotal / rawTotal;
-
-  const concatManifestPath = path.join(framesDir, 'concat.txt');
+function assTime(t) {
+  const cs = Math.max(0, Math.round(t * 100));
+  return Math.floor(cs / 360000) + ':' + String(Math.floor(cs / 6000) % 60).padStart(2,'0') +
+    ':' + String(Math.floor(cs / 100) % 60).padStart(2,'0') + '.' + String(cs % 100).padStart(2,'0');
+}
+function captions(words) {
+  const clean = s => String(s).replace(/[{}\\\r\n]/g, '').trim();
+  const header = '[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 0\n' +
+    '[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n' +
+    'Style: Caption,Arial,62,&H00FFFFFF,&H00FFFFFF,&H00101A20,&H80101A20,-1,0,0,0,100,100,0,0,1,4,2,5,100,180,0,1\n' +
+    '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
   const lines = [];
-  for (let i = 0; i < scenes.length; i += 1) {
-    const dur = Math.max(2, (Number(scenes[i].duration_sec) || 5) * scale).toFixed(2);
-    const imgPath = path.join(framesDir, `scene_${i}.png`).replace(/\\/g, '/');
-    lines.push(`file '${imgPath}'`);
-    lines.push(`duration ${dur}`);
+  for (const group of wordGroups(words)) {
+    group.forEach((word, active) => {
+      const end = active + 1 < group.length ? group[active+1].start : word.end;
+      if (end <= word.start) return;
+      const text = group.map((w,i) => i === active
+        ? '{\\c&H B5EF64&\\fscx106\\fscy106}'.replace('H ', 'H') + clean(w.word) + '{\\rCaption}'
+        : clean(w.word)).join(' ');
+      lines.push('Dialogue: 0,' + assTime(word.start) + ',' + assTime(end) +
+        ',Caption,,0,0,0,,{\\an5\\pos(480,1370)}' + text);
+    });
   }
-  const lastImg = path.join(framesDir, `scene_${scenes.length - 1}.png`).replace(/\\/g, '/');
-  lines.push(`file '${lastImg}'`);
-  fs.writeFileSync(concatManifestPath, lines.join('\n'), 'utf8');
-
-  const ffmpegArgs = [
-    '-y',
-    '-f', 'concat',
-    '-safe', '0',
-    '-i', concatManifestPath,
-  ];
-
-  if (fs.existsSync(AUDIO_PATH)) {
-    ffmpegArgs.push('-i', AUDIO_PATH, '-c:a', 'aac', '-b:a', '192k', '-shortest');
-  }
-
-  ffmpegArgs.push(
-    '-vf', 'fps=30,format=yuv420p',
-    '-c:v', 'libx264',
-    '-preset', 'medium',
-    '-crf', '20',
-    '-movflags', '+faststart',
-    REEL_PATH
-  );
-
-  console.log('[playwright+ffmpeg] Encoding 1080x1920 vertical Reel MP4...');
-  const ff = spawnSync('ffmpeg', ffmpegArgs, { stdio: 'inherit' });
-  if (ff.status !== 0) {
-    throw new Error(`ffmpeg failed with exit code ${ff.status ?? 'unknown'}. Ensure ffmpeg is installed.`);
-  }
-
-  console.log(`[ok] Rendered Reel: ${path.relative(ROOT_DIR, REEL_PATH)}`);
-  console.log(`[ok] Rendered Image Post: ${path.relative(ROOT_DIR, POST_PATH)}`);
+  return header + lines.join('\n') + '\n';
 }
+async function fitBody(page, limit) {
+  await page.evaluate(max => {
+    const body = document.querySelector('.body'), title = document.querySelector('h1');
+    const p = document.querySelector('p');
+    let size = Number.parseFloat(getComputedStyle(title).fontSize);
+    while (body.getBoundingClientRect().bottom > max && size > 42) {
+      size -= 2; title.style.fontSize = size+'px';
+      p.style.fontSize = Math.max(25, 37-(80-size)*0.35)+'px';
+    }
+  }, limit);
+}
+async function main() {
+  const content = JSON.parse(fs.readFileSync(path.join(OUT,'content.json'),'utf8'));
+  fs.mkdirSync(FRAMES, {recursive:true});
+  const media = prepareReelMedia(ROOT);
+  const voiceSeconds = duration(media.voice);
+  const total = voiceSeconds + 0.6;
+  const timeline = makeTimeline(content.scenes, total);
+  const wordFile = path.join(OUT,'words.json');
+  const raw = fs.existsSync(wordFile) ? JSON.parse(fs.readFileSync(wordFile,'utf8')) : null;
+  const words = getWords(raw, content.script || content.hook, voiceSeconds);
+  fs.writeFileSync(path.join(FRAMES,'captions.ass'), captions(words));
+  const browser = await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL || undefined});
+  try {
+    const page = await browser.newPage({viewport:{width:1080,height:1920},deviceScaleFactor:1.5});
+    for (let i=0; i<timeline.length; i++) {
+      await page.setContent(html(content,timeline[i].scene,i,timeline.length), {waitUntil:'load'});
+      await fitBody(page, 1170);
+      await page.screenshot({path:path.join(FRAMES,'scene_'+i+'.png')});
+    }
+    await page.setViewportSize({width:1080,height:1350});
+    const cover = {label:'FIELD NOTES',headline:content.topic,subtext:content.hook,
+      steps:timeline[0].scene.steps,visual_type:timeline[0].scene.visual_type};
+    await page.setContent(html(content,cover,0,1,true), {waitUntil:'load'});
+    await fitBody(page, 1130);
+    await page.screenshot({path:path.join(OUT,'post.png'), scale:'css'});
+  } finally { await browser.close(); }
 
-main().catch((err) => {
-  console.error(`[error] ${err.message}`);
-  process.exit(1);
-});
+  // Round cumulative boundaries to frames, keeping the total duration stable.
+  const manifest = [];
+  timeline.forEach((part,i) => {
+    const frames = Math.max(1, Math.round(part.end*FPS)-Math.round(part.start*FPS));
+    const zoom = "zoompan=z='1.01+0.055*on/" + Math.max(1,frames-1) +
+      "':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=" + videoSize + ":fps=30";
+    const fade = ',fade=t=in:st=0:d=0.10:color=0x081722,fade=t=out:st=' +
+      Math.max(0.1,(frames/FPS-0.10)).toFixed(3) + ':d=0.10:color=0x081722,format=yuv420p';
+    run(['-loop','1','-framerate','30','-i',path.join(FRAMES,'scene_'+i+'.png'),
+      '-filter_threads','1','-vf',zoom+fade,'-frames:v',String(frames),'-an',
+      '-c:v','libx264','-threads','2','-preset','ultrafast','-crf','18','part_'+i+'.mp4'], FRAMES);
+    manifest.push("file 'part_"+i+".mp4'");
+  });
+  fs.writeFileSync(path.join(FRAMES,'concat.txt'), manifest.join('\n')+'\n');
+  const inputs = ['-f','concat','-safe','0','-i','concat.txt'];
+  let next = 1;
+  const filters = ['[0:v]subtitles=captions.ass[v]'];
+  const audios = [];
+  if (media.voice) {
+    inputs.push('-i',media.voice);
+    filters.push('['+next+':a]volume=0.95,apad[voice]');
+    audios.push('[voice]'); next++;
+  }
+  inputs.push('-i',media.sfx);
+  const tickIndex = next++;
+  filters.push('['+tickIndex+':a]asplit='+timeline.length+timeline.map((_,i)=>'[t'+i+']').join(''));
+  timeline.forEach((part,i) => {
+    filters.push('[t'+i+']adelay='+Math.round(part.start*1000)+'|'+Math.round(part.start*1000)+',volume=0.22[s'+i+']');
+    audios.push('[s'+i+']');
+  });
+  if (media.bed) {
+    inputs.push('-stream_loop','-1','-i',media.bed);
+    filters.push('['+next+':a]volume=0.07,afade=t=in:d=0.5,afade=t=out:st='+Math.max(0,total-0.6).toFixed(3)+':d=0.6[bed]');
+    audios.push('[bed]');
+  }
+  filters.push(audios.join('')+'amix=inputs='+audios.length+':normalize=0,alimiter=limit=0.95[a]');
+  run([...inputs,'-filter_complex_threads','1','-filter_complex',filters.join(';'),
+    '-map','[v]','-map','[a]','-t',total.toFixed(3),'-c:v','libx264','-threads','2',
+    '-preset','fast','-crf','22','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k',
+    '-movflags','+faststart',path.join(OUT,'reel.mp4')], FRAMES);
+  console.log('[ok] Rendered Reel and cover in output/');
+}
+main().catch(err => {console.error('[error]',err.message);process.exitCode=1;});

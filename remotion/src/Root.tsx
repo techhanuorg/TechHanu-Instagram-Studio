@@ -1,37 +1,19 @@
 import React from 'react';
-import { Composition } from 'remotion';
-import { TechReel, TechReelProps } from './TechReel';
+import {Composition} from 'remotion';
+import {TechReel, TechReelProps} from './TechReel';
 
-export const RemotionRoot: React.FC = () => {
-  return (
-    <Composition
-      id="TechReel"
-      component={TechReel}
-      durationInFrames={30 * 26}
-      fps={30}
-      width={1080}
-      height={1920}
-      defaultProps={{
-        topic: 'Hidden GitHub Gem',
-        repo_name: 'techhanuorg/TechHanu-Instagram-Studio',
-        hook: 'Ye automation aapka 2 ghante bachayega!',
-        scenes: [
-          {
-            label: 'HOOK',
-            headline: 'Zero-Server IG Pipeline',
-            subtext: 'Automated Reels with GitHub Actions',
-            code: 'npm run pipeline:dry-run',
-            duration_sec: 6,
-          },
-          {
-            label: 'CTA',
-            headline: 'Follow @techhanu.io',
-            subtext: 'Comment REPO for source code!',
-            code: 'github.com/techhanuorg',
-            duration_sec: 5,
-          },
-        ],
-      } satisfies TechReelProps}
-    />
-  );
-};
+export const RemotionRoot: React.FC = () => <Composition
+  id="TechReel" component={TechReel} durationInFrames={780} fps={30} width={1080} height={1920}
+  defaultProps={{
+    topic:'Missed cafe enquiries', repo_name:'TechHanu', hook:'Busy hour mein enquiry miss?',
+    script:'Busy hour mein enquiry miss? WhatsApp pe pehla reply automate karo.',
+    audioDuration:25,
+    scenes:[
+      {label:'HOOK',headline:'Busy hour mein enquiry miss?',subtext:'Cafe owners, ye dekho.',duration_sec:2},
+      {label:'FLOW',headline:'Reply aur route karo',subtext:'Team ko next step milta hai.',duration_sec:20,
+        visual_type:'whatsapp',steps:['Customer enquiry','Welcome reply','Staff handoff']},
+      {label:'CTA',headline:"Comment or DM 'DEMO'",subtext:'See the workflow.',duration_sec:3}
+    ]
+  } satisfies TechReelProps}
+  calculateMetadata={({props})=>({durationInFrames:Math.max(1,Math.round(((props.audioDuration || 25)+0.6)*30))})}
+/>;

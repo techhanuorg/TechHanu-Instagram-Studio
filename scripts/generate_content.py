@@ -39,113 +39,63 @@ def load_dotenv(env_path: Path) -> None:
             os.environ[key] = value
 
 
-def fetch_trending_github_repos(limit: int = 8) -> list[dict[str, Any]]:
-    """Fetch recently created high-star GitHub repositories as topic candidates."""
-    since_date = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=14)).strftime("%Y-%m-%d")
-    url = "https://api.github.com/search/repositories"
-    params = {
-        "q": f"created:>{since_date} stars:>50",
-        "sort": "stars",
-        "order": "desc",
-        "per_page": limit,
+BUSINESS_TOPICS = [
+    "Cafe mein peak-hour WhatsApp enquiries ka handoff",
+    "Restaurant billing aur kitchen order status",
+    "Clinic appointment reminders aur rescheduling",
+    "Self-study library seat availability aur renewals",
+    "Cafe repeat orders ka simple follow-up",
+    "Restaurant closing report ka manual versus POS flow",
+    "Clinic reception par missed calls ka follow-up",
+    "Library membership expiry reminders",
+    "Cafe order queue mein duplicate entry",
+    "Restaurant takeaway status messages",
+    "Clinic reception ki daily booking checklist",
+    "Library front desk par seat allocation",
+]
+
+
+def build_prompt(candidates: list[str], custom_topic: str | None) -> str:
+    today = dt.datetime.now(dt.timezone.utc).date().isoformat()
+    schema = {
+        "topic": "Short specific business topic",
+        "repo_name": "TechHanu",
+        "repo_url": "",
+        "hook": "Short spoken Hinglish question or observation",
+        "script": "Start with the exact hook, then explain the workflow in natural Hinglish",
+        "scenes": [
+            {"label": "HOOK", "headline": "Short hook", "subtext": "One short line",
+             "visual_type": "text", "steps": [], "duration_sec": 2},
+            {"label": "PROBLEM", "headline": "Specific pain point", "subtext": "One short line",
+             "visual_type": "checklist", "steps": ["First detail", "Second detail"], "duration_sec": 5},
+            {"label": "FLOW", "headline": "How the workflow works", "subtext": "One short line",
+             "visual_type": "whatsapp", "steps": ["Enquiry", "Welcome reply", "Staff handoff"], "duration_sec": 6},
+            {"label": "CTA", "headline": "Comment or DM 'DEMO'", "subtext": "See the workflow",
+             "visual_type": "text", "steps": [], "duration_sec": 2},
+        ],
+        "caption": "Short natural caption. Comment or DM 'DEMO'.",
+        "hashtags": ["#TechHanu", "#WhatsAppAutomation", "#LocalBusiness"],
     }
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "TechHanu-Instagram-Studio"}
-    gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
-    if gh_token:
-        headers["Authorization"] = f"Bearer {gh_token}"
+    focus = custom_topic or "Choose one of these local-business ideas: " + json.dumps(candidates, ensure_ascii=False)
+    return f"""You edit short Instagram Reels for TechHanu, serving Indian cafes,
+restaurants, clinics and self-study libraries. Date {today}.
+Focus: {focus}
 
-    try:
-        resp = requests.get(url, params=params, headers=headers, timeout=15)
-        resp.raise_for_status()
-        items = resp.json().get("items", [])
-        return [
-            {
-                "full_name": item.get("full_name", ""),
-                "description": item.get("description") or "Trending developer repository",
-                "stars": item.get("stargazers_count", 0),
-                "language": item.get("language") or "Multi-language",
-                "html_url": item.get("html_url", ""),
-            }
-            for item in items
-            if item.get("full_name")
-        ]
-    except Exception as exc:
-        print(f"[warn] GitHub trending fetch failed ({exc}); using curated fallback topics.")
-        return [
-            {
-                "full_name": "astral-sh/uv",
-                "description": "An extremely fast Python package and project manager, written in Rust.",
-                "stars": 45000,
-                "language": "Rust",
-                "html_url": "https://github.com/astral-sh/uv",
-            },
-            {
-                "full_name": "microsoft/markitdown",
-                "description": "Python tool for converting files and office documents to Markdown.",
-                "stars": 38000,
-                "language": "Python",
-                "html_url": "https://github.com/microsoft/markitdown",
-            },
-        ]
-
-
-def build_prompt(candidates: list[dict[str, Any]], custom_topic: str | None) -> str:
-    """Construct the structured JSON generation prompt for Gemini."""
-    today_str = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-    candidates_json = json.dumps(candidates, indent=2)
-    topic_instruction = (
-        f'Focus specifically on this topic: "{custom_topic}".'
-        if custom_topic
-        else "Pick ONE high-impact repo or developer trick from the candidates below that Indian developers & tech enthusiasts will love."
-    )
-
-    return f"""You are the creative director for Instagram tech creator @techhanu.io.
-Today's date is {today_str}.
-{topic_instruction}
-
-Candidate trending repos:
-{candidates_json}
-
-Return ONLY valid JSON with this exact schema:
-{{
-  "topic": "Short punchy title (max 6 words)",
-  "repo_name": "owner/repo or Tech Trick",
-  "repo_url": "https://github.com/...",
-  "hook": "Punchy Hinglish hook for first 3 seconds (max 10 words)",
-  "script": "Crisp spoken Hinglish voiceover script (65-95 words, energetic, clear, no emojis, easy for TTS)",
-  "scenes": [
-    {{
-      "label": "HOOK",
-      "headline": "Short big on-screen title (max 6 words)",
-      "subtext": "Supporting 1-line explanation",
-      "code": "short command or snippet (optional, max 48 chars)",
-      "duration_sec": 5
-    }},
-    {{
-      "label": "PROBLEM",
-      "headline": "...",
-      "subtext": "...",
-      "code": "...",
-      "duration_sec": 7
-    }},
-    {{
-      "label": "SOLUTION",
-      "headline": "...",
-      "subtext": "...",
-      "code": "...",
-      "duration_sec": 9
-    }},
-    {{
-      "label": "CTA",
-      "headline": "Follow @techhanu.io",
-      "subtext": "Comment REPO for the link!",
-      "code": "git clone ...",
-      "duration_sec": 5
-    }}
-  ],
-  "caption": "Engaging Instagram caption in Hinglish + English (3-5 short lines with CTA to follow @techhanu.io)",
-  "hashtags": ["#techhanu", "#coding", "#github", "#developers", "#aitools", "#techreels", "#indiatech", "#programming"]
-}}"""
+Write natural Roman Hinglish as a shop owner might speak. Start with a specific
+moment of friction in the first two seconds. Prefer a concrete question such as
+'Rush hour mein enquiry miss hui?' over generic hype. Vary the sentence structure.
+The script must start with the exact hook. Aim for 55-75 spoken words total.
+Show one plausible WhatsApp or POS workflow and a clear human handoff where
+relevant. Avoid invented results, guaranteed savings, medical claims, fake
+testimonials, '10x', 'game changer', and unverified product capabilities.
+If using numbers, label them as an illustrative example. Finish with
+'Comment or DM DEMO' in speech and "Comment or DM 'DEMO'" in the caption.
+Use four or five scenes with short headlines and one-line subtext. visual_type
+must be text, whatsapp, pos or checklist. Steps are up to three short strings.
+Return only JSON matching this example structure. Replace example text with
+original content appropriate to the selected business.
+{json.dumps(schema, ensure_ascii=False)}
+"""
 
 
 def call_gemini(api_key: str, model: str, prompt: str) -> dict[str, Any]:
@@ -190,69 +140,54 @@ def call_gemini(api_key: str, model: str, prompt: str) -> dict[str, Any]:
     return json.loads(raw_text)
 
 
-def build_dry_run_content(candidates: list[dict[str, Any]], custom_topic: str | None) -> dict[str, Any]:
-    """Return deterministic sample content when running in --dry-run mode without API calls."""
-    picked = random.choice(candidates)
-    repo_name = custom_topic or picked["full_name"]
-    repo_url = picked.get("html_url") or "https://github.com/techhanuorg/TechHanu-Instagram-Studio"
+def build_dry_run_content(candidates: list[str], custom_topic: str | None) -> dict[str, Any]:
+    """Deterministic sample for renderer testing, without a model call."""
+    topic = custom_topic or "Cafe mein peak-hour WhatsApp enquiries ka handoff"
+    hook = "Rush hour mein enquiry miss hui?"
+    script = (
+        hook + " Cafe mein jab sab orders le rahe hote hain, WhatsApp message reh jaata hai. "
+        "Pehla reply automate karo, phir enquiry staff ko forward karo. "
+        "Team inbox mein request dikhegi, aur koi uska follow-up le sakta hai. "
+        "Apne cafe ka flow dekhna hai? Comment or DM DEMO."
+    )
     return {
-        "topic": f"Hidden GitHub Gem: {repo_name.split('/')[-1]}",
-        "repo_name": repo_name,
-        "repo_url": repo_url,
-        "hook": "Ye GitHub tool aapka 2 ghante bachayega!",
-        "script": (
-            f"Agar aap abhi bhi manual setup me time waste kar rahe ho, toh {repo_name} zaroor try karo. "
-            "Ye open source tool seconds me workflows automate kar deta hai aur setup bilkul zero friction hai. "
-            "Bas repo clone karo, ek command run karo, aur kaam done. "
-            "Aise hi daily tech aur AI drops ke liye techhanu.io ko follow kar lo aur comment me REPO likho."
-        ),
+        "topic": topic, "repo_name": "TechHanu", "repo_url": "",
+        "hook": hook, "script": script,
         "scenes": [
-            {
-                "label": "HOOK",
-                "headline": "Stop Wasting Dev Time!",
-                "subtext": f"Meet {repo_name}",
-                "code": f"gh repo clone {repo_name}",
-                "duration_sec": 5,
-            },
-            {
-                "label": "PROBLEM",
-                "headline": "Manual Workflows = Slow",
-                "subtext": "Repetitive setup kills productivity",
-                "code": "# old slow manual steps...",
-                "duration_sec": 7,
-            },
-            {
-                "label": "SOLUTION",
-                "headline": "1-Command Automation",
-                "subtext": picked.get("description", "Fast open-source developer automation")[:60],
-                "code": "npx techhanu-studio run",
-                "duration_sec": 9,
-            },
-            {
-                "label": "CTA",
-                "headline": "Follow @techhanu.io",
-                "subtext": "Comment REPO for direct link!",
-                "code": "github.com/techhanuorg",
-                "duration_sec": 5,
-            },
+            {"label": "HOOK", "headline": hook, "subtext": "Cafe owners, ye dekho.",
+             "visual_type": "text", "steps": [], "duration_sec": 2},
+            {"label": "PROBLEM", "headline": "Busy counter, missed message",
+             "subtext": "Orders ke beech enquiry reh sakti hai.",
+             "visual_type": "checklist", "steps": ["Counter busy", "Message pending"], "duration_sec": 5},
+            {"label": "FLOW", "headline": "Reply karo, route karo",
+             "subtext": "Staff ko next step milta hai.",
+             "visual_type": "whatsapp", "steps": ["Customer enquiry", "Welcome reply", "Staff handoff"], "duration_sec": 7},
+            {"label": "CTA", "headline": "Comment or DM 'DEMO'", "subtext": "See the workflow.",
+             "visual_type": "text", "steps": [], "duration_sec": 2},
         ],
-        "caption": (
-            f"Developers, ye open-source gem miss mat karna: {repo_name}!\n\n"
-            "Setup fast hai, workflow clean hai, aur productivity straight 10x.\n"
-            "Comment 'REPO' and I will DM you the direct link.\n"
-            "Follow @techhanu.io for daily GitHub & AI tools!"
-        ),
-        "hashtags": [
-            "#techhanu",
-            "#github",
-            "#coding",
-            "#programming",
-            "#aitools",
-            "#webdevelopment",
-            "#techreels",
-            "#indiatech",
-        ],
+        "caption": "Busy cafe mein enquiry track karna easy banayein. Comment or DM 'DEMO'.",
+        "hashtags": ["#TechHanu", "#CafeBusiness", "#WhatsAppAutomation"],
     }
+
+
+def validate_content(content: dict[str, Any]) -> None:
+    for key in ("topic", "hook", "script", "caption"):
+        if not isinstance(content.get(key), str) or not content[key].strip():
+            raise ValueError(f"Missing content field: {key}")
+    if not content["script"].casefold().startswith(content["hook"].casefold()):
+        raise ValueError("Script must start with the exact hook")
+    scenes = content.get("scenes")
+    if not isinstance(scenes, list) or not 2 <= len(scenes) <= 6:
+        raise ValueError("Expected 2-6 scenes")
+    for scene in scenes:
+        if not isinstance(scene, dict) or not all(isinstance(scene.get(k), str) for k in ("label", "headline", "subtext")):
+            raise ValueError("Invalid scene")
+        steps = scene.get("steps", [])
+        if not isinstance(steps, list) or len(steps) > 3 or not all(isinstance(x, str) and len(x) <= 60 for x in steps):
+            raise ValueError("Invalid scene steps")
+    tags = content.get("hashtags")
+    if not isinstance(tags, list) or not 1 <= len(tags) <= 5 or not all(isinstance(x, str) and x.startswith("#") for x in tags):
+        raise ValueError("Expected 1-5 hashtags")
 
 
 def main() -> int:
@@ -264,7 +199,7 @@ def main() -> int:
     args = parser.parse_args()
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    candidates = fetch_trending_github_repos()
+    candidates = BUSINESS_TOPICS
 
     if args.dry_run:
         print("[dry-run] Skipping Gemini API call and writing sample content.json")
@@ -277,8 +212,17 @@ def main() -> int:
         model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
         print(f"[gemini] Generating Hinglish Reel script using model '{model}'...")
         prompt = build_prompt(candidates, args.topic)
-        content = call_gemini(api_key, model, prompt)
+        for attempt in range(3):
+            content = call_gemini(api_key, model, prompt)
+            try:
+                validate_content(content)
+                break
+            except ValueError:
+                if attempt == 2:
+                    raise
+                prompt += "\nThe previous response failed validation. Follow the JSON schema and exact hook rule."
 
+    validate_content(content)
     hashtags = content.get("hashtags") or []
     hashtag_str = " ".join(hashtags) if isinstance(hashtags, list) else str(hashtags)
     full_caption = f"{content.get('caption', '').strip()}\n\n{hashtag_str}".strip()

@@ -36,61 +36,32 @@ def load_dotenv(env_path: Path) -> None:
 
 
 async def synthesize(text: str, voice: str, rate: str) -> None:
-    """Synthesize speech audio and WebVTT subtitles using edge-tts."""
+    """Write speech, word timings and a valid WebVTT preview."""
     import edge_tts
 
-    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
-    submaker = edge_tts.SubMaker()
-
+    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate, boundary="WordBoundary")
+    words = []
     with AUDIO_PATH.open("wb") as audio_file:
         async for chunk in communicate.stream():
-            chunk_type = chunk.get("type")
-            if chunk_type == "audio":
+            if chunk["type"] == "audio":
                 audio_file.write(chunk["data"])
-            elif chunk_type in ("WordBoundary", "SentenceBoundary"):
-                if hasattr(submaker, "feed"):
-                    submaker.feed(chunk)
-                elif hasattr(submaker, "create_sub"):
-                    submaker.create_sub((chunk["offset"], chunk["duration"]), chunk["text"])
+            elif chunk["type"] == "WordBoundary":
+                words.append({"word": chunk["text"], "start": chunk["offset"] / 10_000_000,
+                              "end": (chunk["offset"] + chunk["duration"]) / 10_000_000})
+    if not words:
+        raise RuntimeError("Speech service returned no word timings")
+    (OUTPUT_DIR / "words.json").write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
 
-    if hasattr(submaker, "get_srt"):
-        subs_text = submaker.get_srt()
-    elif hasattr(submaker, "generate_subs"):
-        subs_text = submaker.generate_subs()
-    else:
-        subs_text = ""
-    SUBTITLES_PATH.write_text(subs_text, encoding="utf-8")
+    def stamp(seconds: float) -> str:
+        ms = max(0, round(seconds * 1000))
+        return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02}.{ms % 1000:03}"
 
-
-def main() -> int:
-    load_dotenv(ROOT_DIR / ".env")
-
-    parser = argparse.ArgumentParser(description="Generate voiceover audio with edge-tts.")
-    parser.add_argument("--voice", default=os.environ.get("TTS_VOICE", "en-IN-PrabhatNeural"))
-    parser.add_argument("--rate", default=os.environ.get("TTS_RATE", "+8%"))
-    parser.add_argument("--dry-run", action="store_true", help="Validate content.json without calling TTS")
-    args = parser.parse_args()
-
-    if not CONTENT_PATH.is_file():
-        print(f"[error] Missing {CONTENT_PATH}. Run scripts/generate_content.py first.", file=sys.stderr)
-        return 1
-
-    content = json.loads(CONTENT_PATH.read_text(encoding="utf-8"))
-    script_text = (content.get("script") or "").strip()
-    if not script_text:
-        print("[error] content.json has an empty 'script' field.", file=sys.stderr)
-        return 1
-
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    if args.dry_run:
-        print(f"[dry-run] Would synthesize {len(script_text)} chars with voice '{args.voice}' ({args.rate}).")
-        return 0
-
-    print(f"[edge-tts] Synthesizing voiceover ({args.voice}, rate={args.rate})...")
-    asyncio.run(synthesize(script_text, args.voice, args.rate))
-    print(f"[ok] Saved {AUDIO_PATH.relative_to(ROOT_DIR)} and {SUBTITLES_PATH.relative_to(ROOT_DIR)}")
-    return 0
+    cues = ["WEBVTT\n"]
+    for i in range(0, len(words), 4):
+        group = words[i:i + 4]
+        cues.append(f"{stamp(group[0]['start'])} --> {stamp(group[-1]['end'])}\n" +
+                    " ".join(w["word"] for w in group) + "\n")
+    SUBTITLES_PATH.write_text("\n".join(cues), encoding="utf-8")
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+
