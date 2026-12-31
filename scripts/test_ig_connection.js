@@ -10,7 +10,7 @@ async function fetchJson(url) {
 
 async function main() {
   const accessToken = requireEnv('INSTAGRAM_ACCESS_TOKEN');
-  const igUserId = (process.env.IG_USER_ID || '').trim();
+  const igUserId = (process.env.INSTAGRAM_ACCOUNT_ID || process.env.IG_USER_ID || '').trim();
   const version = (process.env.INSTAGRAM_GRAPH_API_VERSION || 'v21.0').trim();
   const preferredBase = resolveGraphBaseUrl(accessToken);
 
