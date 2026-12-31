@@ -1,7 +1,17 @@
 {
-  "day_index": 0,
-  "used_topic_ids": [],
-  "last_format": "carousel",
-  "last_run_at": null,
-  "history": []
+  "day_index": 1,
+  "used_topic_ids": [
+    1
+  ],
+  "last_format": "reel",
+  "last_run_at": "2026-12-31T05:57:23.550405+00:00",
+  "history": [
+    {
+      "day": 1,
+      "topic_id": 1,
+      "title": "Cafe & Coffee Shop: QR Menu + UPI Table Ordering (Leakage Stopper)",
+      "format": "reel",
+      "at": "2026-12-31T05:57:23.550405+00:00"
+    }
+  ]
 }
