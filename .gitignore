@@ -17,9 +17,13 @@ venv/
 output/
 dist/
 remotion/out/
+remotion/node_modules/
+remotion/public/media/
 *.mp4
+!assets/video_1.mp4
 *.mov
 *.mp3
+!assets/voice-preview.mp3
 *.wav
 *.vtt
 
