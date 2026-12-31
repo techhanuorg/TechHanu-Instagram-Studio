@@ -254,13 +254,79 @@ async def _edge_tts_async(script_text: str, voice: str, rate: str) -> list[dict[
     return word_events
 
 
-def generate_edge_tts_voice(script_text: str, voice: str, rate: str) -> tuple[list[dict[str, Any]], str]:
-    print(f"[voice] Generating voiceover via edge-tts ({voice}, rate={rate})...")
-    words = asyncio.run(_edge_tts_async(script_text, voice, rate))
-    dur = probe_duration_sec(VOICEOVER_PATH) or 25.0
-    if len(words) < max(3, len(script_text.split()) // 3):
-        words = estimate_word_timestamps(script_text, dur)
-    return words, f"edge-tts:{voice}"
+def generate_edge_tts_voice(script_text: str, voice: str, rate: str) -> tuple[bool, list[dict[str, Any]], str]:
+    candidates = []
+    for v in [voice, "hi-IN-MadhurNeural", "en-IN-NeerjaNeural"]:
+        if v and v not in candidates:
+            candidates.append(v)
+
+    for v in candidates:
+        try:
+            print(f"[voice] Generating voiceover via edge-tts ({v}, rate={rate})...")
+            words = asyncio.run(_edge_tts_async(script_text, v, rate))
+            dur = probe_duration_sec(VOICEOVER_PATH)
+            if VOICEOVER_PATH.is_file() and dur > 1.0:
+                if len(words) < max(3, len(script_text.split()) // 3):
+                    words = estimate_word_timestamps(script_text, dur)
+                return True, words, f"edge-tts:{v}"
+        except Exception as exc:
+            print(f"[warn] edge-tts ({v}) failed: {exc}")
+            time.sleep(1)
+
+    return False, [], "edge_tts_failed"
+
+
+def generate_gtts_voice(script_text: str) -> tuple[bool, list[dict[str, Any]], str]:
+    """100% free HTTP fallback using gTTS (Indian-English tld=co.in) + ffmpeg tempo polish."""
+    try:
+        from gtts import gTTS
+
+        print("[voice] Falling back to free gTTS (en/co.in)...")
+        raw_mp3 = OUTPUT_DIR / "voiceover_raw.mp3"
+        tts = gTTS(text=script_text, lang="en", tld="co.in", slow=False)
+        tts.save(str(raw_mp3))
+        ffmpeg = get_ffmpeg_exe()
+        subprocess.run(
+            [
+                ffmpeg, "-y", "-i", str(raw_mp3),
+                "-af", "atempo=1.10,loudnorm=I=-16:TP=-1.5:LRA=11",
+                "-c:a", "libmp3lame", "-b:a", "192k",
+                str(VOICEOVER_PATH),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        if raw_mp3.exists():
+            raw_mp3.unlink()
+        dur = probe_duration_sec(VOICEOVER_PATH) or 25.0
+        return True, estimate_word_timestamps(script_text, dur), "gtts:co.in"
+    except Exception as exc:
+        print(f"[warn] gTTS fallback failed: {exc}")
+        return False, [], "gtts_failed"
+
+
+def generate_silent_or_espeak_voice(script_text: str) -> tuple[list[dict[str, Any]], str]:
+    """Last-resort offline fallback via espeak-ng or timed silent bed."""
+    ffmpeg = get_ffmpeg_exe()
+    espeak = shutil.which("espeak-ng") or shutil.which("espeak")
+    if espeak:
+        try:
+            wav_tmp = OUTPUT_DIR / "espeak_tmp.wav"
+            subprocess.run([espeak, "-v", "en-in", "-s", "165", "-w", str(wav_tmp), script_text], check=True)
+            subprocess.run([ffmpeg, "-y", "-i", str(wav_tmp), "-c:a", "libmp3lame", "-b:a", "192k", str(VOICEOVER_PATH)], check=True)
+            wav_tmp.unlink(missing_ok=True)
+            dur = probe_duration_sec(VOICEOVER_PATH) or 25.0
+            return estimate_word_timestamps(script_text, dur), "espeak-ng"
+        except Exception as exc:
+            print(f"[warn] espeak fallback failed: {exc}")
+
+    est_dur = max(12.0, min(40.0, len(script_text.split()) * 0.42))
+    subprocess.run(
+        [ffmpeg, "-y", "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=mono", "-t", f"{est_dur:.2f}", "-c:a", "libmp3lame", str(VOICEOVER_PATH)],
+        check=True,
+        capture_output=True,
+    )
+    return estimate_word_timestamps(script_text, est_dur), "silent-fallback"
 
 
 def write_vtt_from_words(words: list[dict[str, Any]], out_path: Path) -> None:
@@ -515,7 +581,13 @@ def main() -> int:
     if not voice_ok:
         tts_voice = os.environ.get("TTS_VOICE", "en-IN-PrabhatNeural").strip() or "en-IN-PrabhatNeural"
         tts_rate = os.environ.get("TTS_RATE", "+8%").strip() or "+8%"
-        raw_words, voice_provider = generate_edge_tts_voice(script_text, tts_voice, tts_rate)
+        voice_ok, raw_words, voice_provider = generate_edge_tts_voice(script_text, tts_voice, tts_rate)
+
+    if not voice_ok:
+        voice_ok, raw_words, voice_provider = generate_gtts_voice(script_text)
+
+    if not voice_ok:
+        raw_words, voice_provider = generate_silent_or_espeak_voice(script_text)
 
     audio_duration = probe_duration_sec(VOICEOVER_PATH) or 25.0
     words = annotate_highlights(raw_words, hook_text)
