@@ -1,108 +1,57 @@
 # TechHanu Instagram Studio (`@techhanu.io`)
 
-A zero-server automated Instagram **Reels & Image Posts** publishing pipeline powered by **GitHub Actions**, **Gemini API**, **`edge-tts`**, **Playwright / Remotion / Blender**, and the **Instagram Graph API**.
+Zero-server automated **Vaibhav Sisinty / GrowthSchool-style Instagram Reels (9:16)** & **Editorial Carousels (4:5)** pipeline for **TechHanu** (AI, WhatsApp Automation & Smart POS for Indian local businesses), running 100% on **GitHub Actions** (free tier, zero local server/Docker).
 
 ---
 
-## Architecture Overview
+## End-to-End Pipeline Architecture
 
-1. **Content Generation (`scripts/generate_content.py`)**  
-   Fetches trending GitHub repositories and calls the Gemini API (`GEMINI_API_KEY`) to produce a crisp Hinglish script, visual scene cards, Instagram caption, and hashtags in `output/content.json`.
-2. **Voiceover & Subtitles (`scripts/generate_voiceover.py`)**  
-   Synthesizes Indian-English / Hinglish audio (`output/voiceover.mp3`) and subtitles (`output/subtitles.vtt`) using `edge-tts`.
-3. **9:16 Vertical Rendering (`scripts/render_reel.js`)**  
-   Supports three render engines:
-   - **`playwright`** *(default in GitHub Actions)*: Fast headless Chromium + FFmpeg 1080×1920 H.264 MP4 (`output/reel.mp4`) and 1080×1350 cover post (`output/post.png`).
-   - **`remotion`** (`remotion/`): React-based 1080×1920 composition (`TechReel`).
-   - **`blender`** (`renderers/blender/render_scene.py`): Headless 3D 1080×1920 scene template.
-4. **Instagram Graph API Publisher (`scripts/upload_to_instagram.js`)**  
-   - **Step 1:** `POST /{IG_USER_ID}/media` (`media_type=REELS` with `video_url`, or `image_url` for Image posts)
-   - **Step 2:** Poll container status until `status_code === "FINISHED"`
-   - **Step 3:** `POST /{IG_USER_ID}/media_publish`
-   - Includes `--dry-run` mode to validate payloads safely without publishing.
+1. **Autonomous Topic Selection & Scripting (`pipeline.py`)**
+   - Tracks daily progress in `state.json` across a curated 365-topic catalog (`catalog_365.json`).
+   - Alternates daily between **9:16 Reels** and **4:5 Editorial Carousels** (`1080×1350`).
+   - Uses `GEMINI_API_KEY` (`gemini-3.5-flash-lite`) to write crisp Hinglish hooks, voiceover scripts, 5-beat pacing cues, custom B-roll mock data, carousel slides, captions, and hashtags.
 
----
+2. **Clone-First Voice + Avatar + SFX Layer (`prepare_media.py`)**
+   - **Voiceover:** Uses **ElevenLabs** (`ELEVENLABS_API_KEY` + `ELEVENLABS_VOICE_ID`) with word-level timestamps when configured; falls back automatically to free **`edge-tts`** (`en-IN-PrabhatNeural` / `hi-IN-MadhurNeural`).
+   - **Talking-Head Lip-Sync:** Sends the generated voiceover MP3 to **HeyGen** (`HEYGEN_API_KEY` + `HEYGEN_AVATAR_ID`) when configured; falls back gracefully to a polished Remotion + Blender 2.5D founder badge using `assets/video_1.mp4` and `assets/founder.jpg`.
+   - **SFX:** Generates clean UI click, transition whoosh, and WhatsApp notification chimes in `output/sfx/`.
 
-## Project Structure
+3. **Pro Video & Carousel Rendering (`remotion/` & `renderers/`)**
+   - **Reels (`remotion/`):** 1080×1920 @ 30fps with punch-in zooms every 3s, word-by-word kinetic Hinglish captions, animated WhatsApp AI chat bubbles, POS billing screens, thermal receipt flow, ROI bar charts, synced SFX, and `"Comment or DM 'DEMO'"` outro.
+   - **Carousels (`renderers/playwright/render_carousel.mjs`):** 1080×1350 editorial slides with founder branding.
 
-```text
-.
-├── .github/workflows/daily-instagram-post.yml   # Scheduled + manual GitHub Actions pipeline
-├── scripts/
-│   ├── lib/env.js                               # .env loader & Graph API URL resolver
-│   ├── generate_content.py                      # Trending repo picker + Gemini Hinglish script
-│   ├── generate_voiceover.py                    # edge-tts MP3 + VTT generator
-│   ├── render_reel.js                           # Unified 9:16 renderer entrypoint
-│   ├── upload_to_instagram.js                   # 3-step Instagram Graph API publisher (--dry-run supported)
-│   └── test_ig_connection.js                    # Quick token & permission verification script
-├── renderers/
-│   ├── playwright/render_reel.mjs               # Headless Chromium + FFmpeg 1080x1920 renderer
-│   └── blender/render_scene.py                  # Blender bpy 9:16 3D studio scene template
-├── remotion/                                    # Remotion 9:16 React video composition
-├── .env.example                                 # Required environment variable names (no secrets)
-├── .gitignore                                   # Excludes .env, node_modules, and output media
-├── package.json
-└── requirements.txt
-```
+4. **GitHub Releases + Instagram Graph API Publisher (`publisher.py`)**
+   - Uploads rendered MP4/PNG assets to GitHub Releases for public HTTPS URLs (zero external hosting needed).
+   - Publishes Reels, single images, or multi-slide Carousels via Instagram Graph API (`INSTAGRAM_ACCESS_TOKEN` + `IG_USER_ID` / `INSTAGRAM_ACCOUNT_ID`) with full `--dry-run` support.
 
 ---
 
-## 1. Local Setup & Quick Verification
+## GitHub Secrets Setup
 
-> **Security:** Never commit `.env` or hardcode tokens/API keys anywhere in the repository. `.env` is listed in `.gitignore`.
+Go to **Repository → Settings → Secrets and variables → Actions** and add:
 
-1. Copy `.env.example` to `.env` and fill in your credentials locally:
-   ```bash
-   cp .env.example .env
-   ```
-   Required variables:
-   - `INSTAGRAM_ACCESS_TOKEN`
-   - `IG_USER_ID`
-   - `GEMINI_API_KEY`
-
-2. Install dependencies:
-   ```bash
-   npm install
-   npx playwright install chromium
-   pip install -r requirements.txt
-   ```
-   *(Ensure `ffmpeg` is installed on your PATH for local video rendering.)*
-
-3. Test your Instagram Graph API token and permissions:
-   ```bash
-   npm run test:ig
-   ```
-
-4. Run a full local dry-run (generates content, voiceover, 9:16 video, and validates the upload payload without posting):
-   ```bash
-   npm run pipeline:dry-run
-   ```
+| Secret | Required? | Purpose |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | Yes | Hinglish script, B-roll data & caption generation |
+| `INSTAGRAM_ACCESS_TOKEN` | Yes | Meta / Instagram Graph API access token |
+| `IG_USER_ID` (or `INSTAGRAM_ACCOUNT_ID`) | Yes | `@techhanu.io` Instagram Business Account ID |
+| `ELEVENLABS_API_KEY` | Optional | Cloned founder voiceover (falls back to `edge-tts`) |
+| `ELEVENLABS_VOICE_ID` | Optional | Cloned voice ID from `assets/voice-preview.mp3` |
+| `HEYGEN_API_KEY` | Optional | Lip-synced talking head (falls back to 2.5D founder badge) |
+| `HEYGEN_AVATAR_ID` | Optional | HeyGen avatar ID created from `assets/video_1.mp4` |
 
 ---
 
-## 2. Adding GitHub Secrets (Required for Zero-Server Automation)
+## Running a `dry_run` Preview
 
-Add your credentials as encrypted Repository Secrets on GitHub:
-
-1. Open your repository **`techhanuorg/TechHanu-Instagram-Studio`** on GitHub.
-2. Go to **Settings** → **Secrets and variables** → **Actions**.
-3. Click **New repository secret** and add each of the following three secrets:
-   - **`INSTAGRAM_ACCESS_TOKEN`** — Your Instagram/Meta Graph API access token.
-   - **`IG_USER_ID`** — Your Instagram Business/Creator Account ID (e.g., `17841430324944737`).
-   - **`GEMINI_API_KEY`** — Your Google Gemini API key.
-
----
-
-## 3. Running a Manual Test from the GitHub Actions Tab
-
-1. In your GitHub repository, click the **Actions** tab.
-2. Select **Daily Instagram Auto-Post** in the left sidebar.
-3. Click the **Run workflow** dropdown button on the right.
-4. Configure your test run:
-   - Set **`dry_run`** to **`true`** for a safe test (verifies IG connection, generates script + audio, renders the 9:16 video, uploads it to the run's **Artifacts**, and validates the Instagram upload payload without actually posting).
-   - Optionally choose **`post_type`** (`reels` or `image`) and **`topic`**.
-5. Click **Run workflow**.
-6. Once completed, open the workflow run to inspect logs and download the **`techhanu-daily-media`** artifact (`reel.mp4`, `post.png`, `content.json`).
-7. When you are ready to publish for real, run the workflow again with **`dry_run`** set to **`false`**.
-
-> **How public `video_url` works without a server:** During live runs (`dry_run: false`), the workflow pushes the rendered file to an orphan `media-staging` branch so Instagram Graph API can fetch it directly via `https://raw.githubusercontent.com/<owner>/<repo>/media-staging/reel.mp4` (requires the repository to remain public, or set `PUBLIC_MEDIA_BASE_URL` if using external storage).
+- **Via GitHub Actions Tab:**  
+  Open **Actions → TechHanu Daily Reels & Posts → Run workflow**, keep **`dry_run: true`**, pick `auto` / `reel` / `carousel`, and click **Run workflow**. Download the rendered preview from the run's **`techhanu-daily-preview`** artifact.
+- **Via GitHub CLI:**
+  ```bash
+  gh workflow run daily_techhanu.yml -R techhanuorg/TechHanu-Instagram-Studio --ref main -f dry_run=true -f format=reel
+  ```
+- **Locally:**
+  ```bash
+  python pipeline.py --format reel --dry-run
+  python publisher.py --dry-run
+  ```
