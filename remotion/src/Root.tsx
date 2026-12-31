@@ -12,7 +12,8 @@ export const RemotionRoot: React.FC = () => {
       height={1920}
       durationInFrames={30 * 28}
       calculateMetadata={({ props }) => {
-        const totalSec = Math.max(10, (props.audioDurationSec || 25) + 2.5);
+        const dur = Number((props as Record<string, unknown>).audioDurationSec || 25);
+        const totalSec = Math.max(10, dur + 2.5);
         return {
           durationInFrames: Math.ceil(totalSec * 30),
         };
