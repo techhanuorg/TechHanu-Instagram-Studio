@@ -1,17 +1,14 @@
 {
   "name": "techhanu-instagram-studio",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
-  "description": "Zero-server automated Vaibhav Sisinty-style Reels & 4:5 Carousel pipeline for @techhanu.io",
+  "description": "TechHanu (@techhanu.io) 10-Agent Autonomous Cinema Reel, Feed Post & Story Engine powered by OpenMontage",
   "type": "module",
   "scripts": {
     "test:ig": "node scripts/test_ig_connection.js",
-    "pipeline": "python pipeline.py",
-    "pipeline:dry-run": "python pipeline.py --dry-run",
-    "prepare-media": "python prepare_media.py",
-    "publish": "python publisher.py",
-    "publish:dry-run": "python publisher.py --dry-run",
-    "render:carousel": "node renderers/playwright/render_carousel.mjs"
+    "bootstrap": "python scripts/bootstrap_openmontage.py",
+    "orchestrate": "python orchestrator.py",
+    "publish": "python publisher.py"
   },
   "dependencies": {
     "playwright": "^1.50.0"

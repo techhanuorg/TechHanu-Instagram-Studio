@@ -3,6 +3,9 @@
 .env.*
 !.env.example
 
+# Cloned OpenMontage engine (bootstrapped by scripts/bootstrap_openmontage.py & CI)
+openmontage/
+
 # Node.js
 node_modules/
 npm-debug.log*
@@ -16,16 +19,13 @@ venv/
 # Generated media & build artifacts
 output/
 dist/
-remotion/out/
-remotion/node_modules/
-remotion/public/media/
 *.mp4
-!assets/video_1.mp4
 *.mov
 *.mp3
-!assets/voice-preview.mp3
 *.wav
 *.vtt
+*.png
+*.jpg
 
 # OS & editor files
 .DS_Store

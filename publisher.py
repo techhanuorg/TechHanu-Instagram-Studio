@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-publisher.py — Autonomous GitHub Releases asset staging + Instagram Graph API publisher.
+publisher.py — TechHanu Instagram Graph API Publisher, Retry Engine & Registry Updater.
 
 Supports:
-- Reels (9:16 MP4)
-- Editorial Image Post (4:5 PNG)
-- Multi-slide Carousel (4:5 PNGs)
-- --dry-run flag to inspect payloads without creating releases or posting to Instagram.
+- 9:16 Cinema Reels (with custom High-CTR cover/thumbnail URL)
+- 4:5 Feed Carousels / Graphics
+- 9:16 Stories (media_type=STORIES)
+- Automatic retry queue in content_registry.json so transient failures never cause missed days
+- --dry-run flag for safe verification
 """
 
 from __future__ import annotations
@@ -22,24 +23,11 @@ from typing import Any
 
 import requests
 
-ROOT_DIR = Path(__file__).resolve().parent
+from agents.common import ROOT_DIR, load_dotenv, load_registry, now_ist, save_registry
+
 OUTPUT_DIR = ROOT_DIR / "output"
 CAPTION_PATH = OUTPUT_DIR / "caption.txt"
 RENDER_META_PATH = OUTPUT_DIR / "render_result.json"
-
-
-def load_dotenv(env_path: Path = ROOT_DIR / ".env") -> None:
-    if not env_path.is_file():
-        return
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
 
 
 def mask_secret(val: str) -> str:
@@ -48,30 +36,31 @@ def mask_secret(val: str) -> str:
     return f"{val[:4]}...{val[-4:]}"
 
 
-def resolve_graph_base_url(access_token: str) -> str:
+def resolve_graph_base_url(token: str) -> str:
     explicit = os.environ.get("INSTAGRAM_GRAPH_BASE_URL", "").strip().rstrip("/")
     if explicit:
         return explicit
     version = os.environ.get("INSTAGRAM_GRAPH_API_VERSION", "v21.0").strip() or "v21.0"
-    host = "graph.facebook.com" if access_token.startswith("EAA") else "graph.instagram.com"
+    host = "graph.facebook.com" if token.startswith("EAA") else "graph.instagram.com"
     return f"https://{host}/{version}"
 
 
 def resolve_ig_account_id(dry_run: bool) -> str:
     ig_id = (
-        os.environ.get("INSTAGRAM_ACCOUNT_ID", "").strip()
+        os.environ.get("INSTAGRAM_BUSINESS_ACCOUNT_ID", "").strip()
+        or os.environ.get("INSTAGRAM_ACCOUNT_ID", "").strip()
         or os.environ.get("IG_USER_ID", "").strip()
     )
     if ig_id:
         return ig_id
     if dry_run:
-        return "DRY_RUN_IG_ACCOUNT_ID"
-    raise RuntimeError("Missing INSTAGRAM_ACCOUNT_ID (or IG_USER_ID) environment variable.")
+        return "DRY_RUN_IG_BUSINESS_ID"
+    raise RuntimeError("Missing INSTAGRAM_BUSINESS_ACCOUNT_ID (or IG_USER_ID) secret.")
 
 
-def upload_to_github_release(files: list[Path], repo: str, token: str) -> list[str]:
-    """Create a dated GitHub Release and upload media assets so Instagram gets public HTTPS URLs."""
-    tag = f"media-{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+def upload_assets_to_release(files: list[Path], repo: str, token: str) -> dict[str, str]:
+    """Create a GitHub Release to obtain public HTTPS URLs for Instagram Graph API ingestion."""
+    tag = f"techhanu-{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d-%H%M%S')}"
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -81,51 +70,62 @@ def upload_to_github_release(files: list[Path], repo: str, token: str) -> list[s
         headers=headers,
         json={
             "tag_name": tag,
-            "name": f"TechHanu Auto-Media {tag}",
-            "body": "Automated media staging release for Instagram Graph API publish.",
+            "name": f"TechHanu Auto-Publish {tag}",
+            "body": "Automated Instagram Graph API media staging.",
             "draft": False,
             "prerelease": True,
         },
         timeout=30,
     )
     if not rel_resp.ok:
-        raise RuntimeError(f"Failed creating GitHub Release ({rel_resp.status_code}): {rel_resp.text[:400]}")
+        raise RuntimeError(f"GitHub Release create failed ({rel_resp.status_code}): {rel_resp.text[:300]}")
 
-    upload_url_tpl = rel_resp.json()["upload_url"]
-    upload_base = upload_url_tpl.split("{", 1)[0]
-    public_urls: list[str] = []
+    upload_base = rel_resp.json()["upload_url"].split("{", 1)[0]
+    url_map: dict[str, str] = {}
 
     for fpath in files:
+        if not fpath.is_file():
+            continue
         mime = "video/mp4" if fpath.suffix.lower() == ".mp4" else "image/png"
-        up_headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": mime,
-        }
         up_resp = requests.post(
             f"{upload_base}?name={fpath.name}",
-            headers=up_headers,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": mime},
             data=fpath.read_bytes(),
             timeout=120,
         )
         if not up_resp.ok:
-            raise RuntimeError(f"Failed uploading {fpath.name} to Release ({up_resp.status_code}): {up_resp.text[:400]}")
-        public_urls.append(up_resp.json()["browser_download_url"])
+            raise RuntimeError(f"Release upload failed for {fpath.name} ({up_resp.status_code}): {up_resp.text[:300]}")
+        url_map[fpath.name] = up_resp.json()["browser_download_url"]
 
-    return public_urls
-
-
-def graph_post(url: str, params: dict[str, Any]) -> dict[str, Any]:
-    clean_params = {k: str(v) for k, v in params.items() if v is not None and v != ""}
-    resp = requests.post(url, data=clean_params, timeout=45)
-    data = resp.json() if resp.content else {}
-    if not resp.ok or "error" in data:
-        err = data.get("error") or {}
-        raise RuntimeError(f"Instagram Graph POST failed ({resp.status_code}): {err.get('message') or resp.text[:400]}")
-    return data
+    return url_map
 
 
-def poll_container(base_url: str, creation_id: str, token: str, poll_sec: int = 5, max_polls: int = 40) -> None:
-    print(f"[ig] Polling container {creation_id} until FINISHED...")
+def graph_post_with_retry(url: str, params: dict[str, Any], max_retries: int = 3) -> dict[str, Any]:
+    clean = {k: str(v) for k, v in params.items() if v is not None and v != ""}
+    last_err = ""
+    for attempt in range(1, max_retries + 1):
+        try:
+            resp = requests.post(url, data=clean, timeout=45)
+            data = resp.json() if resp.content else {}
+            if resp.ok and "error" not in data:
+                return data
+            err = data.get("error") or {}
+            last_err = f"HTTP {resp.status_code}: {err.get('message') or resp.text[:300]}"
+            is_transient = resp.status_code >= 500 or err.get("is_transient") is True or err.get("code") in (1, 2, 4, 17, 368)
+            if not is_transient or attempt == max_retries:
+                raise RuntimeError(last_err)
+        except requests.RequestException as exc:
+            last_err = str(exc)
+            if attempt == max_retries:
+                raise RuntimeError(last_err) from exc
+        wait = 3 * attempt
+        print(f"[ig warn] Transient error ({last_err}); retrying in {wait}s...")
+        time.sleep(wait)
+    raise RuntimeError(last_err)
+
+
+def poll_container(base_url: str, creation_id: str, token: str, poll_sec: int = 5, max_polls: int = 42) -> None:
+    print(f"[ig] Polling container {creation_id}...")
     for attempt in range(1, max_polls + 1):
         resp = requests.get(
             f"{base_url}/{creation_id}",
@@ -134,154 +134,224 @@ def poll_container(base_url: str, creation_id: str, token: str, poll_sec: int = 
         )
         data = resp.json() if resp.content else {}
         if not resp.ok or "error" in data:
-            raise RuntimeError(f"Container poll error: {data}")
-        status_code = data.get("status_code", "UNKNOWN")
-        print(f"[ig] Poll {attempt}/{max_polls}: status_code={status_code}")
-        if status_code == "FINISHED":
+            raise RuntimeError(f"Container status error: {data}")
+        sc = data.get("status_code", "UNKNOWN")
+        print(f"[ig] Poll {attempt}/{max_polls}: status_code={sc}")
+        if sc == "FINISHED":
             return
-        if status_code in ("ERROR", "EXPIRED"):
+        if sc in ("ERROR", "EXPIRED"):
             raise RuntimeError(f"Container failed: {json.dumps(data)}")
         time.sleep(poll_sec)
-    raise RuntimeError(f"Timed out waiting for container {creation_id}.")
+    raise RuntimeError(f"Timed out waiting for container {creation_id}")
 
 
-def resolve_media_files(fmt: str) -> tuple[str, list[Path]]:
+def publish_to_instagram(
+    *,
+    fmt: str,
+    url_map: dict[str, str],
+    caption: str,
+    ig_id: str,
+    token: str,
+    base_url: str,
+) -> str:
+    media_ep = f"{base_url}/{ig_id}/media"
+    pub_ep = f"{base_url}/{ig_id}/media_publish"
+
     if fmt == "reel":
-        reel = OUTPUT_DIR / "reel.mp4"
-        return "reel", [reel] if reel.is_file() else []
-    slides = sorted(OUTPUT_DIR.glob("carousel_*.png"))
-    if len(slides) > 1:
-        return "carousel", slides
-    if len(slides) == 1:
-        return "image", slides
-    post = OUTPUT_DIR / "post.png"
-    return "image", [post] if post.is_file() else []
+        payload: dict[str, Any] = {
+            "media_type": "REELS",
+            "video_url": url_map["reel.mp4"],
+            "caption": caption,
+            "share_to_feed": "true",
+            "access_token": token,
+        }
+        if "thumbnail.png" in url_map:
+            payload["cover_url"] = url_map["thumbnail.png"]
+        created = graph_post_with_retry(media_ep, payload)
+        cid = created["id"]
+        poll_container(base_url, cid, token)
+
+    elif fmt == "story":
+        story_url = url_map.get("story.png") or next(iter(url_map.values()))
+        created = graph_post_with_retry(
+            media_ep,
+            {
+                "media_type": "STORIES",
+                "image_url": story_url,
+                "access_token": token,
+            },
+        )
+        cid = created["id"]
+        poll_container(base_url, cid, token)
+
+    elif fmt == "feed_post":
+        slide_urls = [v for k, v in sorted(url_map.items()) if k.startswith("feed_slide_")]
+        if len(slide_urls) > 1:
+            child_ids = []
+            for idx, su in enumerate(slide_urls, start=1):
+                ch = graph_post_with_retry(
+                    media_ep,
+                    {"image_url": su, "is_carousel_item": "true", "access_token": token},
+                )
+                ch_id = ch["id"]
+                print(f"[ig] Carousel child {idx}/{len(slide_urls)}: {ch_id}")
+                poll_container(base_url, ch_id, token)
+                child_ids.append(ch_id)
+            parent = graph_post_with_retry(
+                media_ep,
+                {
+                    "media_type": "CAROUSEL",
+                    "children": ",".join(child_ids),
+                    "caption": caption,
+                    "access_token": token,
+                },
+            )
+            cid = parent["id"]
+            poll_container(base_url, cid, token)
+        else:
+            img_url = slide_urls[0] if slide_urls else next(iter(url_map.values()))
+            created = graph_post_with_retry(
+                media_ep,
+                {"image_url": img_url, "caption": caption, "access_token": token},
+            )
+            cid = created["id"]
+            poll_container(base_url, cid, token)
+    else:
+        raise ValueError(f"Unsupported format: {fmt}")
+
+    published = graph_post_with_retry(pub_ep, {"creation_id": cid, "access_token": token})
+    return str(published["id"])
+
+
+def update_registry_on_success(registry: dict[str, Any], meta: dict[str, Any], media_id: str) -> None:
+    fmt = meta["format"]
+    topic_key = meta.get("topic_key")
+    if topic_key and topic_key not in registry.setdefault("used_topic_keys", []):
+        registry["used_topic_keys"].append(topic_key)
+
+    hook = meta.get("hook")
+    if hook and hook not in registry.setdefault("used_hooks", []):
+        registry["used_hooks"].append(hook)
+
+    sh = meta.get("script_hash")
+    if sh and sh not in registry.setdefault("used_script_hashes", []):
+        registry["used_script_hashes"].append(sh)
+
+    ss = meta.get("shot_signature")
+    if ss and ss not in registry.setdefault("used_shot_sequences", []):
+        registry["used_shot_sequences"].append(ss)
+
+    for bu in meta.get("broll_urls") or []:
+        if bu and bu not in registry.setdefault("used_broll_urls", []):
+            registry["used_broll_urls"].append(bu)
+
+    counters = registry.setdefault("daily_counters", {"reel": 0, "feed_post": 0, "story": 0})
+    counters[fmt] = int(counters.get(fmt, 0)) + 1
+
+    registry.setdefault("publish_history", []).append({
+        "timestamp_ist": now_ist().isoformat(),
+        "format": fmt,
+        "topic_key": topic_key,
+        "service_id": meta.get("service_id"),
+        "media_id": media_id,
+        "status": "PUBLISHED",
+    })
+    registry["publish_history"] = registry["publish_history"][-200:]
+
+
+def process_retry_queue(registry: dict[str, Any], ig_id: str, token: str, base_url: str) -> None:
+    queue = registry.get("pending_retry_queue") or []
+    if not queue:
+        return
+    remaining = []
+    for item in queue:
+        try:
+            print(f"[retry] Retrying queued {item['format']} ({item['meta'].get('topic_key')})...")
+            mid = publish_to_instagram(
+                fmt=item["format"],
+                url_map=item["url_map"],
+                caption=item["caption"],
+                ig_id=ig_id,
+                token=token,
+                base_url=base_url,
+            )
+            update_registry_on_success(registry, item["meta"], mid)
+            print(f"[ok] Queued retry published! Media ID: {mid}")
+        except Exception as exc:
+            item["attempts"] = int(item.get("attempts", 1)) + 1
+            item["last_error"] = str(exc)
+            if item["attempts"] < 5:
+                remaining.append(item)
+            print(f"[retry warn] Still queued ({item['attempts']}/5): {exc}")
+    registry["pending_retry_queue"] = remaining
 
 
 def main() -> int:
     load_dotenv()
 
-    parser = argparse.ArgumentParser(description="Publish rendered TechHanu Reel/Carousel to Instagram.")
-    parser.add_argument("--format", default="auto", choices=["auto", "reel", "carousel", "image"])
-    parser.add_argument("--media-url", default="", help="Optional pre-hosted public media URL")
-    parser.add_argument("--dry-run", action="store_true", help="Validate payloads without uploading or posting")
+    parser = argparse.ArgumentParser(description="TechHanu Instagram Publisher & Retry Engine.")
+    parser.add_argument("--dry-run", action="store_true", help="Validate publish payloads without creating releases or posting")
     args = parser.parse_args()
 
-    fmt = args.format
-    if fmt == "auto" and RENDER_META_PATH.is_file():
-        meta = json.loads(RENDER_META_PATH.read_text(encoding="utf-8"))
-        fmt = meta.get("format", "reel")
-    if fmt == "auto":
-        fmt = "reel"
+    if not RENDER_META_PATH.is_file():
+        print(f"[error] Missing {RENDER_META_PATH}. Run orchestrator.py first.", file=sys.stderr)
+        return 1
 
-    caption = (
-        CAPTION_PATH.read_text(encoding="utf-8").strip()
-        if CAPTION_PATH.is_file()
-        else "AI & WhatsApp Automation by @techhanu.io — Comment or DM 'DEMO'! #techhanu #aiautomation"
-    )
+    meta = json.loads(RENDER_META_PATH.read_text(encoding="utf-8"))
+    fmt = meta["format"]
+    caption = CAPTION_PATH.read_text(encoding="utf-8").strip() if CAPTION_PATH.is_file() else ""
+    rendered_files = [ROOT_DIR / f for f in (meta.get("rendered", {}).get("files") or [])]
 
-    ig_token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "").strip()
-    if not ig_token and not args.dry_run:
+    token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "").strip() or ("DRY_RUN_TOKEN" if args.dry_run else "")
+    if not token:
         print("[error] INSTAGRAM_ACCESS_TOKEN is required.", file=sys.stderr)
         return 1
-    if not ig_token:
-        ig_token = "DRY_RUN_TOKEN"
 
     ig_id = resolve_ig_account_id(args.dry_run)
-    base_url = resolve_graph_base_url(ig_token)
-
-    resolved_kind, files = resolve_media_files(fmt)
-    if args.dry_run and fmt == "carousel" and not files:
-        resolved_kind = "carousel"
-    if args.media_url.strip():
-        public_urls = [args.media_url.strip()]
-    elif args.dry_run:
-        public_urls = (
-            ["https://github.com/techhanuorg/TechHanu-Instagram-Studio/releases/download/dry-run/reel.mp4"]
-            if resolved_kind == "reel"
-            else [
-                f"https://github.com/techhanuorg/TechHanu-Instagram-Studio/releases/download/dry-run/{p.name}"
-                for p in (files or [Path("carousel_1.png"), Path("carousel_2.png"), Path("carousel_3.png")])
-            ]
-        )
-    else:
-        if not files:
-            print(f"[error] No rendered media files found in {OUTPUT_DIR} for format '{fmt}'.", file=sys.stderr)
-            return 1
-        gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
-        gh_repo = os.environ.get("GITHUB_REPOSITORY", "techhanuorg/TechHanu-Instagram-Studio").strip()
-        base_override = os.environ.get("PUBLIC_MEDIA_BASE_URL", "").strip().rstrip("/")
-        if base_override:
-            public_urls = [f"{base_override}/{f.name}" for f in files]
-        elif gh_token:
-            print(f"[release] Uploading {len(files)} file(s) to GitHub Releases ({gh_repo})...")
-            public_urls = upload_to_github_release(files, gh_repo, gh_token)
-        else:
-            raise RuntimeError("Set GITHUB_TOKEN (for GitHub Releases) or PUBLIC_MEDIA_BASE_URL / --media-url.")
-
-    print(f"[config] Kind: {resolved_kind.upper()} | Account: {ig_id} | Base: {base_url} | Token: {mask_secret(ig_token)}")
-    print(f"[config] Public URLs: {public_urls}")
+    base_url = resolve_graph_base_url(token)
+    print(f"[publisher] Format={fmt} | Account={ig_id} | Base={base_url} | Token={mask_secret(token)}")
 
     if args.dry_run:
-        if resolved_kind == "reel":
-            payload = {"media_type": "REELS", "video_url": public_urls[0], "caption": caption, "share_to_feed": "true"}
-        elif resolved_kind == "carousel" and len(public_urls) > 1:
-            payload = {"media_type": "CAROUSEL", "children_urls": public_urls, "caption": caption}
-        else:
-            payload = {"image_url": public_urls[0], "caption": caption}
-        print("[dry-run] Would execute 3-step Instagram Graph API publish with payload:")
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        mock_urls = {f.name: f"https://github.com/techhanuorg/TechHanu-Instagram-Studio/releases/download/dry-run/{f.name}" for f in rendered_files}
+        print("[dry-run] Verified staged assets & Graph API payload:")
+        print(json.dumps({"format": fmt, "urls": mock_urls, "caption_preview": caption[:160]}, indent=2))
         return 0
 
-    media_endpoint = f"{base_url}/{ig_id}/media"
-    publish_endpoint = f"{base_url}/{ig_id}/media_publish"
+    registry = load_registry()
+    process_retry_queue(registry, ig_id, token, base_url)
 
-    if resolved_kind == "reel":
-        created = graph_post(media_endpoint, {
-            "media_type": "REELS",
-            "video_url": public_urls[0],
-            "caption": caption,
-            "share_to_feed": "true",
-            "access_token": ig_token,
-        })
-        creation_id = created["id"]
-        poll_container(base_url, creation_id, ig_token)
-    elif resolved_kind == "carousel" and len(public_urls) > 1:
-        child_ids = []
-        for idx, img_url in enumerate(public_urls, start=1):
-            child = graph_post(media_endpoint, {
-                "image_url": img_url,
-                "is_carousel_item": "true",
-                "access_token": ig_token,
-            })
-            cid = child["id"]
-            print(f"[ig] Created carousel child {idx}/{len(public_urls)}: {cid}")
-            poll_container(base_url, cid, ig_token)
-            child_ids.append(cid)
+    gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+    gh_repo = os.environ.get("GITHUB_REPOSITORY", "techhanuorg/TechHanu-Instagram-Studio").strip()
+    if not gh_token:
+        raise RuntimeError("GITHUB_TOKEN is required to stage assets on GitHub Releases.")
 
-        parent = graph_post(media_endpoint, {
-            "media_type": "CAROUSEL",
-            "children": ",".join(child_ids),
+    url_map = upload_assets_to_release(rendered_files, gh_repo, gh_token)
+    try:
+        media_id = publish_to_instagram(
+            fmt=fmt,
+            url_map=url_map,
+            caption=caption,
+            ig_id=ig_id,
+            token=token,
+            base_url=base_url,
+        )
+        update_registry_on_success(registry, meta, media_id)
+        save_registry(registry)
+        print(f"[ok] Published {fmt.upper()} to @techhanu.io! Media ID: {media_id}")
+        return 0
+    except Exception as exc:
+        print(f"[error] Publish failed ({exc}); adding to pending_retry_queue for next run.")
+        registry.setdefault("pending_retry_queue", []).append({
+            "format": fmt,
+            "url_map": url_map,
             "caption": caption,
-            "access_token": ig_token,
+            "meta": meta,
+            "attempts": 1,
+            "last_error": str(exc),
+            "queued_at_ist": now_ist().isoformat(),
         })
-        creation_id = parent["id"]
-        poll_container(base_url, creation_id, ig_token)
-    else:
-        created = graph_post(media_endpoint, {
-            "image_url": public_urls[0],
-            "caption": caption,
-            "access_token": ig_token,
-        })
-        creation_id = created["id"]
-        poll_container(base_url, creation_id, ig_token)
-
-    published = graph_post(publish_endpoint, {
-        "creation_id": creation_id,
-        "access_token": ig_token,
-    })
-    print(f"[ok] Published to @techhanu.io! Media ID: {published.get('id')}")
-    return 0
+        save_registry(registry)
+        return 1
 
 
 if __name__ == "__main__":

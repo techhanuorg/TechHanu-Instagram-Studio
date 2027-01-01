@@ -1,0 +1,40 @@
+name: Daily Stories 2x (2:30 PM & 7:30 PM IST)
+
+on:
+  schedule:
+    # 09:00 UTC = 2:30 PM IST | 14:00 UTC = 7:30 PM IST
+    - cron: '0 9,14 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run without publishing to Instagram'
+        required: true
+        type: boolean
+        default: true
+      topic:
+        description: 'Optional TechHanu topic override'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  daily-story:
+    runs-on: ubuntu-latest
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+      INSTAGRAM_BUSINESS_ACCOUNT_ID: ${{ secrets.INSTAGRAM_BUSINESS_ACCOUNT_ID }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/run-techhanu-pipeline
+        with:
+          format: story
+          dry_run: ${{ inputs.dry_run || 'false' }}
+          topic: ${{ inputs.topic || '' }}
