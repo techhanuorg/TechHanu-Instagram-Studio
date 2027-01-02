@@ -1,22 +1,26 @@
 {
   "brand": "TechHanu (@techhanu.io)",
   "used_topic_keys": [
-    "cafe_billing_bottlenecks_pos_kds"
+    "cafe_billing_bottlenecks_pos_kds",
+    "missed_whatsapp_inquiries_retail_d2c"
   ],
   "used_hooks": [
-    "Weekend rush mein billing counter pe line kyun?"
+    "Weekend rush mein billing counter pe line kyun?",
+    "Peak hours mein WhatsApp messages ignore ho rahe hain?"
   ],
   "used_script_hashes": [
-    "d528b5c0c9e22bae"
+    "d528b5c0c9e22bae",
+    "3e83e1ba3952ab30"
   ],
   "used_shot_sequences": [
-    "e88f650c98c40d95"
+    "e88f650c98c40d95",
+    "655fda4df0ebc03d"
   ],
   "used_broll_urls": [],
   "daily_counters": {
     "reel": 0,
     "feed_post": 1,
-    "story": 0
+    "story": 1
   },
   "pending_retry_queue": [],
   "publish_history": [
@@ -26,6 +30,14 @@
       "topic_key": "cafe_billing_bottlenecks_pos_kds",
       "service_id": "restaurant_cafe_pos",
       "media_id": "17897251191454911",
+      "status": "PUBLISHED"
+    },
+    {
+      "timestamp_ist": "2027-01-02T21:30:52.603117+05:30",
+      "format": "story",
+      "topic_key": "missed_whatsapp_inquiries_retail_d2c",
+      "service_id": "whatsapp_ai_bots",
+      "media_id": "18138738464500386",
       "status": "PUBLISHED"
     }
   ]
