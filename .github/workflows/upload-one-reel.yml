@@ -23,19 +23,22 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Check required Studio settings
+      - name: Check ElevenLabs API key
+        if: always()
         shell: bash
-        run: |
-          for name in ELEVENLABS_API_KEY ELEVENLABS_VOICE_ID INSTAGRAM_ACCESS_TOKEN; do
-            if [ -z "${!name}" ]; then
-              echo "Missing Studio setting: $name"
-              exit 1
-            fi
-          done
-          if [ -z "$INSTAGRAM_BUSINESS_ACCOUNT_ID" ] && [ -z "$IG_USER_ID" ]; then
-            echo "Missing Instagram account ID"
-            exit 1
-          fi
+        run: test -n "$ELEVENLABS_API_KEY"
+      - name: Check ElevenLabs voice ID
+        if: always()
+        shell: bash
+        run: test -n "$ELEVENLABS_VOICE_ID"
+      - name: Check Instagram access token
+        if: always()
+        shell: bash
+        run: test -n "$INSTAGRAM_ACCESS_TOKEN"
+      - name: Check Instagram account ID
+        if: always()
+        shell: bash
+        run: test -n "$INSTAGRAM_BUSINESS_ACCOUNT_ID" || test -n "$IG_USER_ID"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
