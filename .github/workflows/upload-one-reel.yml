@@ -14,43 +14,34 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      VOICE_PROVIDER: elevenlabs
-      ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
-      ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID || vars.ELEVENLABS_VOICE_ID || secrets.VOICE_ID }}
+      VOICE_PROVIDER: openvoice
+      VOICE_REFERENCE_AUDIO: assets/voice_reference.mp3
+      OPENVOICE_CHECKPOINT_DIR: .cache/openvoice-v2
       INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
       INSTAGRAM_BUSINESS_ACCOUNT_ID: ${{ secrets.INSTAGRAM_BUSINESS_ACCOUNT_ID }}
       IG_USER_ID: ${{ secrets.IG_USER_ID }}
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Check ElevenLabs API key
-        if: always()
+      - name: Check Instagram settings
         shell: bash
-        run: test -n "$ELEVENLABS_API_KEY"
-      - name: Check ElevenLabs voice ID
-        if: always()
-        shell: bash
-        run: test -n "$ELEVENLABS_VOICE_ID"
-      - name: Check Instagram access token
-        if: always()
-        shell: bash
-        run: test -n "$INSTAGRAM_ACCESS_TOKEN"
-      - name: Check Instagram account ID
-        if: always()
-        shell: bash
-        run: test -n "$INSTAGRAM_BUSINESS_ACCOUNT_ID" || test -n "$IG_USER_ID"
+        run: |
+          test -n "$INSTAGRAM_ACCESS_TOKEN"
+          test -n "$INSTAGRAM_BUSINESS_ACCOUNT_ID" || test -n "$IG_USER_ID"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Prepare rendering tools
+      - name: Prepare free voice and rendering tools
         shell: bash
         run: |
-          python -m pip install -r requirements.txt
+          python -m pip install uv
+          uv pip install --system --index-strategy unsafe-best-match -r requirements.txt -r requirements-openvoice.txt
+          python scripts/bootstrap_openvoice.py
           python scripts/bootstrap_openmontage.py
-      - name: Render one Reel with the Studio voice
+      - name: Render one Reel with the reference voice
         shell: bash
         run: python orchestrator.py --format reel --dry-run --topic "Cafe WhatsApp enquiry automation"
       - name: Publish the rendered Reel to Instagram

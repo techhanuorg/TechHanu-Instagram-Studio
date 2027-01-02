@@ -13,8 +13,8 @@ from publisher import (ROOT_DIR, resolve_ig_account_id, resolve_graph_base_url,
 def main():
     output = ROOT_DIR / "output"
     plan = json.loads((output / "production_plan.json").read_text(encoding="utf-8"))
-    if plan["edit"]["voice_provider"] != "elevenlabs":
-        raise RuntimeError("The Reel must use the configured ElevenLabs voice.")
+    if not plan["edit"]["voice_provider"].startswith("openvoice-v2:"):
+        raise RuntimeError("The Reel must use the reference voice.")
     reel = output / "reel.mp4"
     if not reel.is_file() or reel.stat().st_size == 0:
         raise RuntimeError("Rendered Reel is missing.")
