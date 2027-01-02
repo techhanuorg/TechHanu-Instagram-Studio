@@ -54,10 +54,8 @@ def _normalize_clip_to_vertical(src_path: Path, dst_path: Path) -> bool:
         "scale=1080:1920:force_original_aspect_ratio=increase,"
         "crop=1080:1920,"
         "fps=30,"
-        "colorbalance=rs=-0.02:gs=-0.01:bs=0.05:rh=0.04:gh=0.01:bh=-0.04,"
-        "curves=all='0/0.02 0.25/0.21 0.5/0.49 0.75/0.78 1/0.97',"
-        "eq=contrast=1.07:saturation=0.94,"
-        "noise=alls=6:allf=t+u,"
+        "colorbalance=rs=-0.005:gs=0.0:bs=0.012:rh=0.012:gh=0.004:bh=-0.01,"
+        "eq=contrast=1.02:saturation=0.97:brightness=0.015,"
         "format=yuv420p"
     )
     proc = subprocess.run(
@@ -143,45 +141,70 @@ def run(
 ) -> dict[str, Any]:
     BROLL_DIR.mkdir(parents=True, exist_ok=True)
     used_set = set(used_broll_urls or [])
-    adapters = [] if dry_run else _load_openmontage_sources()
+    # Dry-run still downloads and renders royalty-free real-world stock so the
+    # preview is representative. Dry-run only disables publishing/state writes.
+    adapters = _load_openmontage_sources()
 
     sourced_clips: list[dict[str, Any]] = []
     newly_used_urls: list[str] = []
+    fallback_queries = [
+        "cafe barista coffee",
+        "coffee shop customers",
+        "restaurant kitchen chef",
+        "hands using tablet",
+        "person texting phone",
+        "business person laptop office",
+    ]
 
     for idx, shot in enumerate(cine_output.get("shots", [])[:6]):
         dst_clip = BROLL_DIR / f"shot_{idx + 1}.mp4"
         query = shot.get("stock_query", "indian cafe counter")
         downloaded = False
         chosen_url = ""
-        source_name = "procedural_film_plate"
+        source_name = ""
 
         if adapters:
-            for adapter in adapters:
-                try:
-                    from tools.video.stock_sources.base import SearchFilters
+            from tools.video.stock_sources.base import SearchFilters
 
-                    candidates = adapter.search(query, SearchFilters(limit=4, min_duration=2.0))
+            queries = list(dict.fromkeys([query, *fallback_queries]))
+            for search_query in queries:
+                for adapter in adapters:
+                    try:
+                        candidates = adapter.search(
+                            search_query,
+                            SearchFilters(per_page=6, min_duration=2.0, kind="video"),
+                        )
+                    except Exception as exc:
+                        print(f"[stock warn] {getattr(adapter, 'name', 'source')} search '{search_query}' failed: {exc}")
+                        continue
                     for cand in candidates:
-                        url = getattr(cand, "download_url", "") or getattr(cand, "source_url", "")
+                        url = getattr(cand, "source_url", "") or getattr(cand, "download_url", "")
                         if not url or url in used_set or url in newly_used_urls:
                             continue
                         raw_tmp = BROLL_DIR / f"raw_{idx + 1}.mp4"
-                        adapter.download(cand, raw_tmp)
-                        if _normalize_clip_to_vertical(raw_tmp, dst_clip):
-                            downloaded = True
-                            chosen_url = url
-                            source_name = getattr(adapter, "name", "openmontage_stock")
-                            newly_used_urls.append(url)
+                        try:
+                            adapter.download(cand, raw_tmp)
+                            if _normalize_clip_to_vertical(raw_tmp, dst_clip):
+                                downloaded = True
+                                chosen_url = url
+                                source_name = getattr(adapter, "name", "openmontage_stock")
+                                newly_used_urls.append(url)
+                                print(f"[stock] {source_name}: {getattr(cand, 'source_tags', search_query)}")
+                                break
+                        except Exception as exc:
+                            print(f"[stock warn] download {url}: {exc}")
+                        finally:
                             raw_tmp.unlink(missing_ok=True)
-                            break
-                        raw_tmp.unlink(missing_ok=True)
                     if downloaded:
                         break
-                except Exception:
-                    continue
+                if downloaded:
+                    break
 
         if not downloaded:
-            _create_cinematic_location_plate(dst_clip, idx)
+            raise RuntimeError(
+                f"No real-world stock footage found for shot {idx + 1} ({query}). "
+                "Preview stopped instead of substituting synthetic graphics."
+            )
 
         sourced_clips.append({
             "shot_id": shot.get("shot_id", idx + 1),

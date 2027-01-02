@@ -91,7 +91,7 @@ const CommercialShot: React.FC<{ cut: CinemaCut }> = ({ cut }) => {
             height: "100%",
             objectFit: "cover",
             transform: `scale(${pushIn}) translate3d(${shakeX}px, ${shakeY}px, 0)`,
-            filter: "contrast(1.06) saturate(0.92) brightness(0.93)",
+            filter: "contrast(1.025) saturate(0.98) brightness(1.01)",
           }}
         />
       ) : null}
@@ -100,7 +100,7 @@ const CommercialShot: React.FC<{ cut: CinemaCut }> = ({ cut }) => {
       <AbsoluteFill
         style={{
           background:
-            "linear-gradient(180deg, rgba(11,15,19,0.52) 0%, rgba(11,15,19,0.12) 32%, rgba(11,15,19,0.22) 66%, rgba(9,12,15,0.82) 100%)",
+            "linear-gradient(180deg, rgba(11,15,19,0.36) 0%, rgba(11,15,19,0.04) 32%, rgba(11,15,19,0.08) 66%, rgba(9,12,15,0.48) 100%)",
         }}
       />
     </AbsoluteFill>

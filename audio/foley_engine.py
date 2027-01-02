@@ -10,6 +10,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import time
 import wave
 from pathlib import Path
@@ -22,6 +23,7 @@ OUTPUT_DIR = ROOT_DIR / "output"
 FOLEY_DIR = OUTPUT_DIR / "foley"
 VO_PATH = OUTPUT_DIR / "voiceover.mp3"
 VTT_PATH = OUTPUT_DIR / "subtitles.vtt"
+DEFAULT_REFERENCE_AUDIO = ROOT_DIR / "assets" / "voice_reference.mp3"
 
 
 def _ffmpeg() -> str:
@@ -58,6 +60,99 @@ def estimate_word_timestamps(text: str, total_duration: float) -> list[dict[str,
     return out
 
 
+def _generate_openvoice_clone(text: str, reference_audio: Path) -> dict[str, Any]:
+    """Synthesize speech with MeloTTS and OpenVoice V2 tone-color conversion."""
+    import torch
+
+    checkpoint_dir = Path(
+        os.environ.get("OPENVOICE_CHECKPOINT_DIR", ROOT_DIR / ".cache" / "openvoice-v2")
+    ).expanduser()
+    converter_dir = checkpoint_dir / "converter"
+    converter_config = converter_dir / "config.json"
+    converter_checkpoint = converter_dir / "checkpoint.pth"
+    if not reference_audio.is_file():
+        raise FileNotFoundError(f"Voice reference audio is missing: {reference_audio}")
+    if not converter_config.is_file() or not converter_checkpoint.is_file():
+        raise FileNotFoundError(
+            f"OpenVoice V2 checkpoints are missing under {checkpoint_dir}; "
+            "run scripts/bootstrap_openvoice.py first."
+        )
+
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    for source_dir in (
+        Path(os.environ.get("OPENVOICE_SOURCE_DIR", ROOT_DIR / ".cache" / "voice-engine" / "OpenVoice")),
+        Path(os.environ.get("MELO_SOURCE_DIR", ROOT_DIR / ".cache" / "voice-engine" / "MeloTTS")),
+    ):
+        if source_dir.is_dir() and str(source_dir) not in sys.path:
+            sys.path.insert(0, str(source_dir))
+
+    # Import from the pinned source checkouts after adding them to Python's path.
+    from melo.api import TTS
+    from openvoice.api import ToneColorConverter
+
+    converter = ToneColorConverter(str(converter_config), device=device)
+    converter.load_ckpt(str(converter_checkpoint))
+    reference_wav = OUTPUT_DIR / "voice_reference_trim.wav"
+    subprocess.run(
+        [
+            _ffmpeg(), "-y", "-i", str(reference_audio), "-t", "24",
+            "-ac", "1", "-ar", "22050", str(reference_wav),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    target_se = converter.extract_se([str(reference_wav)])
+    reference_wav.unlink(missing_ok=True)
+
+    language = os.environ.get("OPENVOICE_LANGUAGE", "EN").strip() or "EN"
+    tts = TTS(language=language, device=device)
+    speaker_ids = tts.hps.data.spk2id
+    india_keys = [key for key in speaker_ids.keys() if "india" in key.lower()]
+    if not india_keys:
+        raise RuntimeError(f"MeloTTS has no Indian English base speaker: {list(speaker_ids)}")
+    speaker_key = india_keys[0]
+    source_embedding = checkpoint_dir / "base_speakers" / "ses" / f"{speaker_key.lower().replace('_', '-')}.pth"
+    if not source_embedding.is_file():
+        raise FileNotFoundError(f"MeloTTS base-speaker embedding is missing: {source_embedding}")
+
+    base_wav = OUTPUT_DIR / "voiceover_base.wav"
+    cloned_wav = OUTPUT_DIR / "voiceover_clone.wav"
+    tts.tts_to_file(
+        text,
+        speaker_ids[speaker_key],
+        str(base_wav),
+        speed=float(os.environ.get("OPENVOICE_SPEED", "0.96")),
+    )
+    source_se = torch.load(str(source_embedding), map_location=device)
+    converter.convert(
+        audio_src_path=str(base_wav),
+        src_se=source_se,
+        tgt_se=target_se,
+        output_path=str(cloned_wav),
+        message="TechHanu",
+    )
+    subprocess.run(
+        [
+            _ffmpeg(), "-y", "-i", str(cloned_wav),
+            "-af", "highpass=f=75,loudnorm=I=-16:TP=-1.5:LRA=11",
+            "-c:a", "libmp3lame", "-b:a", "192k", str(VO_PATH),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    base_wav.unlink(missing_ok=True)
+    cloned_wav.unlink(missing_ok=True)
+    duration = probe_duration_sec(VO_PATH)
+    if duration < 2.0:
+        raise RuntimeError("OpenVoice returned an empty or too-short voiceover.")
+    return {
+        "audio_file": str(VO_PATH.relative_to(ROOT_DIR)),
+        "provider": f"openvoice-v2:{speaker_key.lower()}",
+        "duration_sec": round(duration, 2),
+        "words": estimate_word_timestamps(text, duration),
+    }
+
+
 async def _edge_tts_stream(text: str, voice: str, rate: str) -> list[dict[str, Any]]:
     import edge_tts
 
@@ -77,9 +172,48 @@ async def _edge_tts_stream(text: str, voice: str, rate: str) -> list[dict[str, A
     return words
 
 
+def _generate_elevenlabs_voiceover(text: str) -> dict[str, Any]:
+    """Generate speech using the configured ElevenLabs voice."""
+    import requests
+
+    api_key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    voice_id = os.environ.get("ELEVENLABS_VOICE_ID", "").strip()
+    if not api_key or not voice_id:
+        raise RuntimeError("ElevenLabs API key and voice ID are required.")
+    response = requests.post(
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
+        params={"output_format": "mp3_44100_128"},
+        headers={"xi-api-key": api_key, "Accept": "audio/mpeg"},
+        json={"text": text, "model_id": "eleven_multilingual_v2"},
+        timeout=120,
+    )
+    if not response.ok:
+        raise RuntimeError(f"ElevenLabs speech generation failed (HTTP {response.status_code}).")
+    VO_PATH.write_bytes(response.content)
+    duration = probe_duration_sec(VO_PATH)
+    if duration < 2:
+        raise RuntimeError("ElevenLabs returned an invalid voice track.")
+    return {"audio_file": str(VO_PATH.relative_to(ROOT_DIR)), "provider": "elevenlabs",
+            "duration_sec": round(duration, 2), "words": estimate_word_timestamps(text, duration)}
+
+
 def generate_natural_voiceover(text: str, dry_run: bool = False) -> dict[str, Any]:
     """Generate realistic-cadence Hinglish voiceover (edge-tts -> gTTS -> espeak/timed bed)."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    ref_setting = os.environ.get("VOICE_REFERENCE_AUDIO", "").strip()
+    reference_audio = Path(ref_setting).expanduser() if ref_setting else DEFAULT_REFERENCE_AUDIO
+    if not reference_audio.is_absolute():
+        reference_audio = ROOT_DIR / reference_audio
+    provider_setting = os.environ.get("VOICE_PROVIDER", "").strip().lower()
+    if provider_setting == "elevenlabs":
+        return _generate_elevenlabs_voiceover(text)
+    if provider_setting == "openvoice" or (provider_setting != "edge" and reference_audio.is_file()):
+        try:
+            print(f"[voice] OpenVoice V2 reference clone: {reference_audio}")
+            return _generate_openvoice_clone(text, reference_audio)
+        except Exception as exc:
+            raise RuntimeError(f"OpenVoice reference voice generation failed: {exc}") from exc
+
     voice = os.environ.get("TTS_VOICE", "en-IN-PrabhatNeural").strip() or "en-IN-PrabhatNeural"
     rate = os.environ.get("TTS_RATE", "+4%").strip() or "+4%"
 
@@ -236,3 +370,5 @@ def generate_foley_pack() -> dict[str, str]:
         "keyboard_typing": str(typing_path.relative_to(ROOT_DIR)),
         "room_tone": str(room_path.relative_to(ROOT_DIR)),
     }
+
+

@@ -1,0 +1,55 @@
+name: Upload one requested TechHanu Reel
+
+on:
+  push:
+    branches: [upload-one-reel-20270101]
+    paths: [.github/workflows/upload-one-reel.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      VOICE_PROVIDER: elevenlabs
+      ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+      ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID || vars.ELEVENLABS_VOICE_ID || secrets.VOICE_ID }}
+      INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+      INSTAGRAM_BUSINESS_ACCOUNT_ID: ${{ secrets.INSTAGRAM_BUSINESS_ACCOUNT_ID }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check required Studio settings
+        shell: bash
+        run: |
+          for name in ELEVENLABS_API_KEY ELEVENLABS_VOICE_ID INSTAGRAM_ACCESS_TOKEN; do
+            if [ -z "${!name}" ]; then
+              echo "Missing Studio setting: $name"
+              exit 1
+            fi
+          done
+          if [ -z "$INSTAGRAM_BUSINESS_ACCOUNT_ID" ] && [ -z "$IG_USER_ID" ]; then
+            echo "Missing Instagram account ID"
+            exit 1
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Prepare rendering tools
+        shell: bash
+        run: |
+          python -m pip install -r requirements.txt
+          python scripts/bootstrap_openmontage.py
+      - name: Render one Reel with the Studio voice
+        shell: bash
+        run: python orchestrator.py --format reel --dry-run --topic "Cafe WhatsApp enquiry automation"
+      - name: Publish the rendered Reel to Instagram
+        shell: bash
+        run: python scripts/publish_one_reel.py
