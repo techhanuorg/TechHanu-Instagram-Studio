@@ -1,15 +1,32 @@
 {
   "brand": "TechHanu (@techhanu.io)",
-  "used_topic_keys": [],
-  "used_hooks": [],
-  "used_script_hashes": [],
-  "used_shot_sequences": [],
+  "used_topic_keys": [
+    "cafe_billing_bottlenecks_pos_kds"
+  ],
+  "used_hooks": [
+    "Weekend rush mein billing counter pe line kyun?"
+  ],
+  "used_script_hashes": [
+    "d528b5c0c9e22bae"
+  ],
+  "used_shot_sequences": [
+    "e88f650c98c40d95"
+  ],
   "used_broll_urls": [],
   "daily_counters": {
     "reel": 0,
-    "feed_post": 0,
+    "feed_post": 1,
     "story": 0
   },
   "pending_retry_queue": [],
-  "publish_history": []
+  "publish_history": [
+    {
+      "timestamp_ist": "2027-01-02T19:51:55.606799+05:30",
+      "format": "feed_post",
+      "topic_key": "cafe_billing_bottlenecks_pos_kds",
+      "service_id": "restaurant_cafe_pos",
+      "media_id": "17897251191454911",
+      "status": "PUBLISHED"
+    }
+  ]
 }
